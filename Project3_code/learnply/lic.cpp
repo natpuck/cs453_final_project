@@ -31,12 +31,37 @@
 ///purpose.  It is provided "as is"  without express or implied warranty.///
 ////////////////////////////////////////////////////////////////////////////
 
+#include <stdio.h>
+#include <iostream>
 #include "lic.h"
 
-
-void LIC::FlowImagingLIC(int     n_xres, int     n_yres, float* pVectr, unsigned char* pNoise, unsigned char* pImage,
-	float* p_LUT0, float* p_LUT1, float   krnlen)
+LIC::LIC(Polyhedron* p, int w, int h)
 {
+
+	poly = p;
+	n_xres = w;
+	n_yres = h;
+	
+}
+
+LIC::~LIC()
+{
+	poly = NULL;
+
+	free(pVectr);
+	free(p_LUT0);
+	free(p_LUT1);
+	free(pNoise);
+	free(pImage);
+}
+
+void LIC::FlowImagingLIC()
+{
+	if (!pVectr) {
+		std::cout << "pVectr isn't initialized.";
+		return;
+	}
+	int krnlen = LOWPASS_FILTR_LENGTH;
 	int		vec_id;						///ID in the VECtor buffer (for the input flow field)
 	int		advDir;						///ADVection DIRection (0: positive;  1: negative)
 	int		advcts;						///number of ADVeCTion stepS per direction (a step counter)

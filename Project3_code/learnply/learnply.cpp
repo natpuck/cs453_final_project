@@ -15,6 +15,7 @@
 #include "trackball.h"
 #include "tmatrix.h"
 #include "ibfv.h"
+#include "lic.h"
 #include "drawPoly.h"
 #include "drawUtil.h"
 #include <iostream>
@@ -24,6 +25,7 @@
 
 Polyhedron* poly = NULL;
 IBFV* ibfv = NULL;
+LIC* lic = NULL;
 ScalarTopology* stopo = NULL;
 
 VectorTopology* vtopo = NULL;
@@ -42,7 +44,7 @@ const double radius_factor = 0.9;
 
 /*
 Use keys 1 to 0 to switch among different display modes.
-Each display mode can be designed to show one type 
+Each display mode can be designed to show one type
 visualization result.
 
 display mode 1: solid rendering
@@ -102,7 +104,7 @@ int main(int argc, char* argv[])
 		return 1;
 	}
 	// did we include second argument
-	else if (argc == 3) { 
+	else if (argc == 3) {
 		ibfv_image = argv[2];
 	}
 
@@ -110,8 +112,8 @@ int main(int argc, char* argv[])
 	/*load mesh from ply file*/
 	FILE* this_file = fopen(argv[1], "r");
 	poly = new Polyhedron(this_file);
-	
-	
+
+
 	/*initialize the mesh*/
 	poly->initialize(); // initialize the mesh
 	poly->write_info();
@@ -133,7 +135,7 @@ int main(int argc, char* argv[])
 
 	/*initialize openGL*/
 	init();
-	
+
 	/*the render function and callback registration*/
 	glutKeyboardFunc(keyboard);
 	glutDisplayFunc(display);
@@ -147,13 +149,17 @@ int main(int argc, char* argv[])
 
 	/*event processing loop*/
 	glutMainLoop();
-	
+
 	/*clear memory before exit*/
 	poly->finalize();	// finalize everything
 	if (ibfv)
 	{
 		ibfv->freepixels();
 		delete(ibfv);
+	}
+	if (lic)
+	{
+		delete(lic);
 	}
 	delete(vtopo);
 	delete(stopo);
@@ -223,14 +229,14 @@ void set_view(GLenum mode)
 	else
 		glFrustum(-radius_factor * zoom, radius_factor * zoom, -radius_factor, radius_factor, -1000, 1000);*/
 
-	if (aspectRatio >= 1.0) 
+	if (aspectRatio >= 1.0)
 	{
 		if (view_mode == 0)
 			glOrtho(-radius_factor * zoom * aspectRatio, radius_factor * zoom * aspectRatio, -radius_factor * zoom, radius_factor * zoom, -1000, 1000);
 		else
 			glFrustum(-radius_factor * zoom * aspectRatio, radius_factor * zoom * aspectRatio, -radius_factor * zoom, radius_factor * zoom, 0.1, 1000);
 	}
-	else 
+	else
 	{
 		if (view_mode == 0)
 			glOrtho(-radius_factor * zoom, radius_factor * zoom, -radius_factor * zoom / aspectRatio, radius_factor * zoom / aspectRatio, -1000, 1000);
@@ -323,11 +329,11 @@ Process a keyboard action.  In particular, exit the program when an
 "escape" is pressed in the window.
 ******************************************************************************/
 
-void keyboard(unsigned char key, int x, int y) 
+void keyboard(unsigned char key, int x, int y)
 {
 
 
-	switch (key) 
+	switch (key)
 	{
 	case 27: // escape key to exit program
 	{
@@ -419,6 +425,7 @@ void keyboard(unsigned char key, int x, int y)
 		}
 		glutPostRedisplay();
 	}
+	break;
 	case 'e': {
 		display_mode = 3;
 		if (!ibfv)
@@ -427,11 +434,15 @@ void keyboard(unsigned char key, int x, int y)
 			ibfv->readSobelImage(ibfv_image);
 		}
 		glutPostRedisplay();
-	} break;
+	}
 	break;
 	case '4':
 	{
 		display_mode = 4;
+		if (!lic)
+		{
+			lic = new LIC(poly, win_width, win_height);
+		}
 		glutPostRedisplay();
 	}
 	break;
@@ -525,7 +536,7 @@ void mouse(int button, int state, int x, int y) {
 	int key = glutGetModifiers();
 
 	if (button == GLUT_LEFT_BUTTON || button == GLUT_RIGHT_BUTTON) {
-		
+
 		if (state == GLUT_DOWN) {
 			float xsize = (float)win_width;
 			float ysize = (float)win_height;
@@ -556,7 +567,7 @@ void mouse(int button, int state, int x, int y) {
 				double dz = z1 - z0;
 
 				if (std::abs(dz) > 1e-10) {
-					
+
 					double t = -z0 / dz;
 
 					double meshX = x0 + t * (x1 - x0);
@@ -747,6 +758,9 @@ void display(void)
 		glutPostRedisplay();
 		break;
 	case 4:
+		lic->FlowImagingLIC();
+		glutPostRedisplay();
+		break;
 	case 5:
 	case 6:
 	case 7:
@@ -768,7 +782,7 @@ void display(void)
 
 	if (draw_vtopo)
 	{
-		
+
 		vtopo->drawSingulars();
 		vtopo->drawStreamLines();
 

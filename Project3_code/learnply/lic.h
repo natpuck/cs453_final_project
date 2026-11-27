@@ -1,4 +1,5 @@
 #pragma once
+#include "polyhedron.h"
 
 class LIC
 {
@@ -8,8 +9,12 @@ private:
 	#define LOWPASS_FILTR_LENGTH	10.00000f
 	#define LINE_SQUARE_CLIP_MAX	100000.0f
 	#define VECTOR_COMPONENT_MIN	0.050000f
+	int n_xres = 0, n_yres = 0;
+	float *pVectr = NULL, *p_LUT0 = NULL, *p_LUT1 = NULL;
+	unsigned char *pNoise = NULL, *pImage = NULL;
+	Polyhedron* poly = NULL;
 public:
-	void FlowImagingLIC(int n_xres, int n_yres, float* pVectr,
-		unsigned char* pNoise, unsigned char* pImage, float* p_LUT0,
-		float* p_LUT1, float krnlen);
+	LIC(Polyhedron* p, int w, int h);
+	~LIC();
+	void FlowImagingLIC();
 };
