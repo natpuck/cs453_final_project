@@ -758,7 +758,8 @@ void display(void)
 		glutPostRedisplay();
 		break;
 	case 4:
-		lic->FlowImagingLIC();
+		//lic->flowImagingLIC();
+		lic->drawLIC();
 		glutPostRedisplay();
 		break;
 	case 5:

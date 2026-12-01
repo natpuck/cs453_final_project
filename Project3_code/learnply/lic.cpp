@@ -31,17 +31,59 @@
 ///purpose.  It is provided "as is"  without express or implied warranty.///
 ////////////////////////////////////////////////////////////////////////////
 
+// Image Based Flow Visualization (Van Wijk 2002)
+//https://www.win.tue.nl/~vanwijk/ibfv/
+
+/*
+ * The following is the combination of Zhanping's LIC code and
+ * our class's implementation of Wan Vijk's IBFV.
+*/
+
 #include <stdio.h>
 #include <iostream>
+#include <string.h>
 #include "lic.h"
 
 LIC::LIC(Polyhedron* p, int w, int h)
 {
 
 	poly = p;
+
 	n_xres = w;
 	n_yres = h;
+
+	pixels = (unsigned char*)malloc(sizeof(unsigned char) * n_xres * n_yres * 3);
+	memset(pixels, 255, sizeof(unsigned char) * n_xres * n_yres * 3);
+
+	dmax = scale / n_xres;
+
+	// creation of noise:
+
+	int lut[256];
+	int phase[npn][npn];
+	GLubyte pat[npn][npn][4];
+	int i, j, k;
 	
+	// first line of lut filled with simple block pulse
+	for (i = 0; i < 256; i++) lut[i] = i < 127 ? 0 : 255;
+	// for each pixel of pattern, a random phase is generated
+	// and stored in phase[][]
+	for (i = 0; i < npn; i++)
+		for (j = 0; j < npn; j++) phase[i][j] = rand() % 256;
+
+	// 256 patterns
+	for (i = 0; i < npn; i++) {
+		for (j = 0; j < npn; j++) {
+			pat[i][j][0] =
+				pat[i][j][1] =
+				pat[i][j][2] = lut[(phase[i][j]) % 255];
+			pat[i][j][3] = alpha;
+		}
+	}
+	glNewList(1, GL_COMPILE);
+	glTexImage2D(GL_TEXTURE_2D, 0, 4, npn, npn, 0,
+				 GL_RGBA, GL_UNSIGNED_BYTE, pat);
+	glEndList();
 }
 
 LIC::~LIC()
@@ -53,9 +95,12 @@ LIC::~LIC()
 	free(p_LUT1);
 	free(pNoise);
 	free(pImage);
+	free(pixels);
 }
 
-void LIC::FlowImagingLIC()
+// lightly modified function from source code;
+// ---> keeping this here in case we need it later
+void LIC::flowImagingLIC()
 {
 	if (!pVectr) {
 		std::cout << "pVectr isn't initialized.";
@@ -180,4 +225,143 @@ void LIC::FlowImagingLIC()
 			texVal = (texVal > 255.0f) ? 255.0f : texVal;
 			pImage[j * n_xres + i] = (unsigned char)texVal;
 		}
+}
+
+// testing out drawIBFV() code in here
+void LIC::drawLIC()
+{
+	glEnable(GL_POLYGON_OFFSET_FILL);
+	glPolygonOffset(1., 2.);
+
+	glEnable(GL_DEPTH_TEST);
+	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+	glShadeModel(GL_SMOOTH);
+
+	glDisable(GL_LIGHTING);
+	glDisable(GL_LIGHT0);
+	glDisable(GL_LIGHT1);
+	glDisable(GL_BLEND);
+
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+
+	glEnable(GL_TEXTURE_2D);
+	glShadeModel(GL_FLAT);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	glClearColor(0.5, 0.5, 0.5, 1.0);  // background for rendering color coding and lighting
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+	// draw the mesh using pixels and use vector field to advect texture coordinates
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, n_xres, n_yres, 0,
+				 GL_RGB, GL_UNSIGNED_BYTE, pixels);
+
+	double modelview_matrix[16], projection_matrix[16];
+	int viewport[4];
+	glGetDoublev(GL_MODELVIEW_MATRIX, modelview_matrix);
+	glGetDoublev(GL_PROJECTION_MATRIX, projection_matrix);
+	glGetIntegerv(GL_VIEWPORT, viewport);
+
+
+	// This section does the IBFV, so I've commented it out
+
+	//for (int i = 0; i < poly->nquads; i++)
+	//{
+	//	Quad* qtemp = poly->qlist[i];
+
+	//	glBegin(GL_QUADS);
+	//	for (int j = 0; j < 4; j++)
+	//	{
+	//		Vertex* vtemp = qtemp->verts[j];
+
+	//		double tx, ty, dummy;
+	//		gluProject((GLdouble)vtemp->x, (GLdouble)vtemp->y, (GLdouble)vtemp->z,
+	//			modelview_matrix, projection_matrix, viewport, &tx, &ty, &dummy);
+
+
+	//		float px;
+	//		float py;
+
+	//		tx = tx / n_xres;
+	//		ty = ty / n_yres;
+
+	//		icVector2 dp = icVector2(vtemp->vx, vtemp->vy);
+	//		normalize(dp);
+	//		dp *= dmax;
+
+	//		double dx = -dp.x;
+	//		double dy = -dp.y;
+
+	//		px = tx + dx;
+	//		py = ty + dy;
+
+
+	//		glTexCoord2f(px, py);
+	//		glVertex3d(vtemp->x, vtemp->y, vtemp->z);
+	//	}
+	//	glEnd();
+	//}
+
+	glEnable(GL_BLEND);
+
+	// blend in noise pattern
+	glMatrixMode(GL_PROJECTION);
+	glPushMatrix();
+	glLoadIdentity();
+
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+
+	glTranslatef(-1.0, -1.0, 0.0);
+	glScalef(2.0, 2.0, 1.0);
+
+	glCallList(1);
+
+	glBegin(GL_QUAD_STRIP);
+
+	glTexCoord2f(0.0, 0.0);  glVertex2f(0.0, 0.0);
+	glTexCoord2f(0.0, 1.0); glVertex2f(0.0, 1.0);
+	glTexCoord2f(1.0, 0.0);  glVertex2f(1.0, 0.0);
+	glTexCoord2f(1.0, 1.0); glVertex2f(1.0, 1.0);
+	glEnd();
+	glDisable(GL_BLEND);
+
+	glMatrixMode(GL_MODELVIEW);
+	glPopMatrix();
+
+	glMatrixMode(GL_PROJECTION);
+	glPopMatrix();
+
+	glReadPixels(0, 0, n_xres, n_yres, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+
+	//
+	// draw the mesh using pixels without advecting texture coords
+	glClearColor(1.0, 1.0, 1.0, 1.0);  // background for rendering color coding and lighting
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, n_xres, n_yres, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+	for (int i = 0; i < poly->nquads; i++)
+	{
+		Quad* qtemp = poly->qlist[i];
+		glBegin(GL_QUADS);
+		for (int j = 0; j < 4; j++)
+		{
+			Vertex* vtemp = qtemp->verts[j];
+			double tx, ty, dummy;
+			gluProject((GLdouble)vtemp->x, (GLdouble)vtemp->y, (GLdouble)vtemp->z,
+				modelview_matrix, projection_matrix, viewport, &tx, &ty, &dummy);
+			tx = tx / n_xres;
+			ty = ty / n_yres;
+			glTexCoord2f(tx, ty);
+			glVertex3d(vtemp->x, vtemp->y, vtemp->z);
+		}
+		glEnd();
+	}
+	glDisable(GL_TEXTURE_2D);
+	glDisable(GL_BLEND);
+	glShadeModel(GL_SMOOTH);
+
 }
