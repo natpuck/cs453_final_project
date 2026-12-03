@@ -20,8 +20,9 @@ private:
 	int n_xres = 0, n_yres = 0;  // width and height
 	static const int npn = 64;  // resolution of background pattern that produces fresh noise
 	float scale = 4.0;	// scale factor for background pattern;
-						// smaller value means more fine grain pattern
+		// smaller value means more fine grain pattern
 	float alpha = 8.0;  // blending factor
+	float tmax;
 	float dmax;	// max displacement of texture
 	float *pVectr = NULL, *p_LUT0 = NULL, *p_LUT1 = NULL;
 	unsigned char *pNoise = NULL, *pImage = NULL, *pixels = NULL;

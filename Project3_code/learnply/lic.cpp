@@ -55,6 +55,7 @@ LIC::LIC(Polyhedron* p, int w, int h)
 	pixels = (unsigned char*)malloc(sizeof(unsigned char) * n_xres * n_yres * 3);
 	memset(pixels, 255, sizeof(unsigned char) * n_xres * n_yres * 3);
 
+	tmax = n_xres / (scale * npn);
 	dmax = scale / n_xres;
 
 	// creation of noise:
@@ -324,9 +325,9 @@ void LIC::drawLIC()
 	glBegin(GL_QUAD_STRIP);
 
 	glTexCoord2f(0.0, 0.0);  glVertex2f(0.0, 0.0);
-	glTexCoord2f(0.0, 1.0); glVertex2f(0.0, 1.0);
-	glTexCoord2f(1.0, 0.0);  glVertex2f(1.0, 0.0);
-	glTexCoord2f(1.0, 1.0); glVertex2f(1.0, 1.0);
+	glTexCoord2f(0.0, tmax); glVertex2f(0.0, 1.0);
+	glTexCoord2f(tmax, 0.0);  glVertex2f(1.0, 0.0);
+	glTexCoord2f(tmax, tmax); glVertex2f(1.0, 1.0);
 	glEnd();
 	glDisable(GL_BLEND);
 
