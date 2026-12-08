@@ -1,0 +1,359 @@
+////////////////////////////////////////////////////////////////////////////
+///		     Line Integral Convolution for Flow Visualization			///
+///		    Animated version (periodic, phase-shifted kernel)			///
+///----------------------------------------------------------------------///
+///  Based on MiniLIC.c by Zhanping Liu (Mississippi State University,   ///
+///  VAIL / ERC), which implements the algorithm of Cabral & Leedom,     ///
+///  "Imaging Vector Fields Using Line Integral Convolution",            ///
+///  Proceedings of ACM SigGraph 93, pp. 263-270, 1993.                  ///
+///                                                                      ///
+///  Original notice: Permission to use, copy, modify, distribute and    ///
+///  sell this code for any purpose is hereby granted without fee,       ///
+///  provided that the above notice appears in all copies and that both  ///
+///  that notice and this permission appear in supporting documentation. ///
+///  The developer of this code makes no representations about the       ///
+///  suitability of this code for any purpose. It is provided "as is"    ///
+///  without express or implied warranty.                                ///
+////////////////////////////////////////////////////////////////////////////
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+
+#define  SQUARE_FLOW_FIELD_SZ	800
+#define	 DISCRETE_FILTER_SIZE	2048
+#ifndef LOWPASS_FILTR_LENGTH
+#define  LOWPASS_FILTR_LENGTH	40.00000f		/// half-length of the kernel window, in pixels
+#endif
+#define	 LINE_SQUARE_CLIP_MAX	100000.0f
+#define	 VECTOR_COMPONENT_MIN   0.050000f
+
+/// animation parameters
+#ifndef NUM_FRAMES
+#define  NUM_FRAMES				32
+#endif			/// frames per loop (phase advances 2*pi/NUM_FRAMES per frame)
+#ifndef RIPPLE_WAVELENGTH
+#define  RIPPLE_WAVELENGTH		12.0f		/// wavelength of the cosine ripple along a streamline, in pixels
+#endif
+#ifndef NOISE_CELL
+#define  NOISE_CELL				1			/// size of one noise "grain" in pixels (1 = per-pixel white noise)
+#endif
+#ifndef TARGET_STD
+#define  TARGET_STD				55.0f		/// desired std-dev of output gray levels (contrast), calibrated on frame 0
+#endif
+#ifndef FIRST_PASS_LENGTH
+#define  FIRST_PASS_LENGTH		4.0f		/// kernel length of the static pre-pass that makes the noise streamline-coherent (0 = skip it)
+#endif
+#ifndef FIRST_PASS_STD
+#define  FIRST_PASS_STD			60.0f		/// contrast the pre-pass output is stretched to before it becomes the 2nd-pass input
+#endif
+#define  PI_F					3.14159265358979f
+
+
+void     SyntheszSaddle(int  n_xres,  int     n_yres,  float*   pVectr);
+void	 NormalizVectrs(int  n_xres,  int     n_yres,  float*   pVectr);
+void     GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1);
+void     GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase);
+void     MakeWhiteNoise(int  n_xres,  int     n_yres,  unsigned char*  pNoise);
+void	 FlowImagingLIC(int  n_xres,  int     n_yres,  float*   pVectr,   unsigned char*  pNoise,
+		float*  pFloat,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen);
+void	 QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  mean,  float  gain);
+void 	 WriteImage2PPM(int  n_xres,  int     n_yres,  unsigned char*  pImage,     char*  f_name);
+
+
+int	main()
+{
+	int				n_xres = SQUARE_FLOW_FIELD_SZ;
+	int				n_yres = SQUARE_FLOW_FIELD_SZ;
+	float*			pVectr = (float*         ) malloc( sizeof(float        ) * n_xres * n_yres * 2 );
+	float*			p_LUT0 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
+	float*			p_LUT1 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
+	unsigned char*	pNoise = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
+	unsigned char*	pImage = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
+	float*			pFloat = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
+	float			mean = 127.5f,  gain = 1.0f;
+	char			f_name[64];
+
+	/// the vector field and the noise texture are fixed for the whole animation
+	SyntheszSaddle(n_xres, n_yres, pVectr);
+	NormalizVectrs(n_xres, n_yres, pVectr);
+	MakeWhiteNoise(n_xres, n_yres, pNoise);
+
+	/// PASS 1 (static, done once): short box-filter LIC of the white noise. Its output is noise that is already
+	/// smeared along the streamlines, and that becomes the input texture of the animated pass below.
+	if(FIRST_PASS_LENGTH > 0.0f)
+	{
+		double  sum = 0.0,  sum2 = 0.0;
+		int     n_pix = n_xres * n_yres;
+
+		GenBoxFiltrLUT(DISCRETE_FILTER_SIZE, p_LUT0, p_LUT1);
+		FlowImagingLIC(n_xres, n_yres, pVectr, pNoise, pFloat, p_LUT0, p_LUT1, FIRST_PASS_LENGTH);
+
+		for(int  k = 0;  k < n_pix;  k ++)  {  sum += pFloat[k];  sum2 += (double)pFloat[k] * pFloat[k];  }
+		float  m1 = (float)(sum / n_pix);
+		float  s1 = (float)sqrt(sum2 / n_pix - (double)m1 * m1);
+		QuantizeImage(n_pix, pFloat, pNoise, m1, (s1 > 0.0f) ? FIRST_PASS_STD / s1 : 1.0f);	/// re-stretch the contrast that averaging removed
+	}
+
+	/// PASS 2 (animated, once per frame): periodic phase-shifted kernel applied to the pass-1 texture
+	for(int  frame = 0;  frame < NUM_FRAMES;  frame ++)
+	{
+		float  phase = 2.0f * PI_F * frame / NUM_FRAMES;
+
+		/// only the filter changes from frame to frame
+		GenRippleFiltrLUT(DISCRETE_FILTER_SIZE, p_LUT0, p_LUT1, LOWPASS_FILTR_LENGTH, RIPPLE_WAVELENGTH, phase);
+		FlowImagingLIC(n_xres, n_yres, pVectr, pNoise, pFloat, p_LUT0, p_LUT1, LOWPASS_FILTR_LENGTH);
+
+		/// calibrate the contrast mapping ONCE (on frame 0) and reuse it for every frame, so brightness does not pulse
+		if(frame == 0)
+		{
+			double  sum = 0.0,  sum2 = 0.0;
+			int     n_pix = n_xres * n_yres;
+			for(int  k = 0;  k < n_pix;  k ++)  {  sum += pFloat[k];  sum2 += (double)pFloat[k] * pFloat[k];  }
+			mean = (float)(sum / n_pix);
+			float  std = (float)sqrt(sum2 / n_pix - (double)mean * mean);
+			gain = (std > 0.0f) ? TARGET_STD / std : 1.0f;
+			printf("raw mean %.1f  raw std %.2f  ->  gain %.2f\n", mean, std, gain);
+		}
+		QuantizeImage(n_xres * n_yres, pFloat, pImage, mean, gain);
+
+		sprintf(f_name, "LIC_%03d.ppm", frame);
+		WriteImage2PPM(n_xres, n_yres, pImage, f_name);
+		printf("wrote %s\n", f_name);
+	}
+
+	free(pVectr);	pVectr = NULL;
+	free(p_LUT0);	p_LUT0 = NULL;
+	free(p_LUT1);	p_LUT1 = NULL;
+	free(pNoise);	pNoise = NULL;
+	free(pImage);	pImage = NULL;
+	free(pFloat);	pFloat = NULL;
+	return 0;
+}
+
+
+///		synthesize a saddle-shaped vector field     ///
+void	SyntheszSaddle(int  n_xres,  int  n_yres,  float*  pVectr)
+{
+	for(int  j = 0;  j < n_yres;  j ++)
+		for(int  i = 0;  i < n_xres;  i ++)
+		{
+			int	 index = (  (n_yres - 1 - j) * n_xres + i  )  <<  1;
+			pVectr[index    ] = - ( j / (n_yres - 1.0f) - 0.5f );
+			pVectr[index + 1] =     i / (n_xres - 1.0f) - 0.5f;
+		}
+}
+
+
+///		normalize the vector field     ///
+void    NormalizVectrs(int  n_xres,  int  n_yres,  float*  pVectr)
+{
+	for(int	 j = 0;  j < n_yres;  j ++)
+		for(int	 i = 0;  i < n_xres;  i ++)
+		{
+			int		index = (j * n_xres + i) << 1;
+			float	vcMag = (float)(  sqrt( (double)(pVectr[index] * pVectr[index] + pVectr[index + 1] * pVectr[index + 1]) )  );
+			float	scale = (vcMag == 0.0f) ? 0.0f : 1.0f / vcMag;
+			pVectr[index    ] *= scale;
+			pVectr[index + 1] *= scale;
+		}
+}
+
+
+///		make white noise as the LIC input texture; NOISE_CELL x NOISE_CELL pixel grains     ///
+void	MakeWhiteNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise)
+{
+	int  cw = (n_xres + NOISE_CELL - 1) / NOISE_CELL;
+	int  ch = (n_yres + NOISE_CELL - 1) / NOISE_CELL;
+	unsigned char*  cell = (unsigned char*) malloc(cw * ch);
+
+	for(int  k = 0;  k < cw * ch;  k ++)
+	{
+		int  r = rand();
+		r = (  (r & 0xff) + ( (r & 0xff00) >> 8 )  ) & 0xff;
+		cell[k] = (unsigned char) r;
+	}
+	for(int  j = 0;  j < n_yres;  j ++)
+		for(int  i = 0;  i < n_xres;  i ++)
+			pNoise[j * n_xres + i] = cell[(j / NOISE_CELL) * cw + (i / NOISE_CELL)];
+
+	free(cell);
+}
+
+
+///		generate box filter LUTs (cumulative weight grows linearly with arc length)     ///
+void    GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1)
+{
+	for(int  i = 0;  i < LUTsiz;  i ++)  p_LUT0[i] = p_LUT1[i] = (float)i;
+}
+
+
+///		periodic filter kernel k(s) = Hanning window * (1 + cos(omega*s + phase)) / 2, s = signed arc length     ///
+static float	RippleKernel(float  s,  float  krnlen,  float  omega,  float  phase)
+{
+	float  window = 0.5f * (1.0f + cosf(PI_F * s / krnlen));
+	float  ripple = 0.5f * (1.0f + cosf(omega * s + phase));
+	return window * ripple;
+}
+
+
+///		generate the cumulative-weight LUTs for the phase-shifted ripple kernel     ///
+///		LUT[i] = integral of the kernel from 0 to s_i = i * krnlen / (LUTsiz-1)     ///
+///		p_LUT0 : forward  half, k(+s)  (phase  +phi)                               ///
+///		p_LUT1 : backward half, k(-s)  (phase  -phi, since cos is even)            ///
+void    GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase)
+{
+	float  ds    = krnlen / (LUTsiz - 1);
+	float  omega = 2.0f * PI_F / wavelen;
+
+	p_LUT0[0] = p_LUT1[0] = 0.0f;
+	for(int  i = 1;  i < LUTsiz;  i ++)
+	{
+		float  s0 = (i - 1) * ds;
+		float  s1 =  i      * ds;
+		p_LUT0[i] = p_LUT0[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega,  phase) + RippleKernel(s1, krnlen, omega,  phase) );
+		p_LUT1[i] = p_LUT1[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega, -phase) + RippleKernel(s1, krnlen, omega, -phase) );
+	}
+}
+
+
+///		map raw LIC values to [0,255] with a fixed gain about the frame-0 mean     ///
+void	QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  mean,  float  gain)
+{
+	for(int  k = 0;  k < n_pix;  k ++)
+	{
+		float  v = 127.5f + gain * (pFloat[k] - mean);
+		v = (v <   0.0f) ?   0.0f : v;
+		v = (v > 255.0f) ? 255.0f : v;
+		pImage[k] = (unsigned char) v;
+	}
+}
+
+
+///		write the LIC image to a PPM file     ///
+void	WriteImage2PPM(int  n_xres,  int  n_yres,  unsigned char*  pImage,  char*  f_name)
+{
+	FILE*	o_file;
+	if(   ( o_file = fopen(f_name, "wb") )  ==  NULL   )
+	{
+		printf("Can't open output file\n");
+		return;
+	}
+
+	fprintf(o_file, "P6\n%d %d\n255\n", n_xres, n_yres);
+
+	for(int  j = 0;  j < n_yres;  j ++)
+		for(int  i = 0;  i < n_xres;  i ++)
+		{
+			unsigned  char	unchar = pImage[j * n_xres + i];
+			fputc(unchar, o_file);  fputc(unchar, o_file);  fputc(unchar, o_file);
+		}
+
+	fclose (o_file);	o_file = NULL;
+}
+
+
+///		flow imaging (visualization) through Line Integral Convolution     ///
+///		(unchanged from MiniLIC.c except for the final contrast gain)       ///
+void	FlowImagingLIC(int     n_xres,  int     n_yres,  float*  pVectr,  unsigned char*  pNoise,  float*  pFloat,
+		float*  p_LUT0,  float*  p_LUT1,  float   krnlen)
+{
+	int		vec_id;
+	int		advDir;
+	int		advcts;
+	int		ADVCTS = (int) krnlen * 3;
+	float	vctr_x;
+	float	vctr_y;
+	float	clp0_x;
+	float	clp0_y;
+	float	clp1_x;
+	float	clp1_y;
+	float	samp_x;
+	float	samp_y;
+	float	tmpLen;
+	float	segLen;
+	float	curLen;
+	float	prvLen;
+	float	W_ACUM;
+	float	texVal;
+	float	smpWgt;
+	float	t_acum[2];
+	float	w_acum[2];
+	float*	wgtLUT = NULL;
+	float	len2ID = (DISCRETE_FILTER_SIZE - 1) / krnlen;
+
+	for(int  j = 0;	 j < n_yres;  j ++)
+		for(int  i = 0;	 i < n_xres;  i ++)
+		{
+			t_acum[0] = t_acum[1] = w_acum[0] = w_acum[1] = 0.0f;
+
+			for(advDir = 0;  advDir < 2;  advDir ++)
+			{
+				advcts = 0;
+				curLen = 0.0f;
+				clp0_x = i + 0.5f;
+				clp0_y = j + 0.5f;
+
+				wgtLUT = (advDir == 0) ? p_LUT0 : p_LUT1;
+
+				while( curLen < krnlen && advcts < ADVCTS )
+				{
+					vec_id = ( (int)(clp0_y) * n_xres + (int)(clp0_x) ) << 1;
+					vctr_x = pVectr[vec_id    ];
+					vctr_y = pVectr[vec_id + 1];
+
+					if( vctr_x == 0.0f && vctr_y == 0.0f )
+					{
+						t_acum[advDir] = (advcts == 0) ? 0.0f : t_acum[advDir];
+						w_acum[advDir] = (advcts == 0) ? 1.0f : w_acum[advDir];
+						break;
+					}
+
+					vctr_x = (advDir == 0) ? vctr_x : -vctr_x;
+					vctr_y = (advDir == 0) ? vctr_y : -vctr_y;
+
+					segLen = LINE_SQUARE_CLIP_MAX;
+					segLen = (vctr_x < -VECTOR_COMPONENT_MIN) ? ( (int)(     clp0_x         ) - clp0_x ) / vctr_x : segLen;
+					segLen = (vctr_x >  VECTOR_COMPONENT_MIN) ? ( (int)( (int)(clp0_x) + 1.5f ) - clp0_x ) / vctr_x : segLen;
+					segLen = (vctr_y < -VECTOR_COMPONENT_MIN) ?
+						(      (    (  tmpLen = ( (int)(     clp0_y)          - clp0_y ) / vctr_y  )  <  segLen    ) ? tmpLen : segLen      )
+						: segLen;
+					segLen = (vctr_y >  VECTOR_COMPONENT_MIN) ?
+						(      (    (  tmpLen = ( (int)( (int)(clp0_y) + 1.5f ) - clp0_y ) / vctr_y  )  <  segLen    ) ? tmpLen : segLen      )
+						: segLen;
+
+					prvLen = curLen;
+					curLen+= segLen;
+					segLen+= 0.0004f;
+
+					segLen = (curLen > krnlen) ? ( (curLen = krnlen) - prvLen ) : segLen;
+
+					clp1_x = clp0_x + vctr_x * segLen;
+					clp1_y = clp0_y + vctr_y * segLen;
+
+					samp_x = (clp0_x + clp1_x) * 0.5f;
+					samp_y = (clp0_y + clp1_y) * 0.5f;
+
+					texVal = pNoise[ (int)(samp_y) * n_xres + (int)(samp_x) ];
+
+					W_ACUM = wgtLUT[ (int)(curLen * len2ID) ];
+					smpWgt = W_ACUM - w_acum[advDir];
+					w_acum[advDir]  = W_ACUM;
+					t_acum[advDir] += texVal * smpWgt;
+
+					advcts ++;
+					clp0_x = clp1_x;
+					clp0_y = clp1_y;
+
+					if( clp0_x < 0.0f || clp0_x >= n_xres || clp0_y < 0.0f || clp0_y >= n_yres)  break;
+				}
+			}
+
+			///normalize the accumulated composite texture///
+			texVal = (t_acum[0] + t_acum[1]) / (w_acum[0] + w_acum[1]);
+
+			///store the raw (unscaled) result; contrast mapping is done once for the whole animation///
+			pFloat[j * n_xres + i] = texVal;
+		}
+}
