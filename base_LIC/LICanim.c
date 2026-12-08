@@ -55,10 +55,36 @@
 #define  COLOR_BY_MAGNITUDE		1			/// 1 = tint the LIC image by vector magnitude (blue = slow ... red = fast), 0 = plain gray
 #endif
 #ifndef COLOR_GAIN
-#define  COLOR_GAIN				1.0f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
+#define  COLOR_GAIN				1.1f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
 #endif
 #ifndef COLOR_CLIP_PERCENT
 #define  COLOR_CLIP_PERCENT		1.0f		/// the color range ignores this percentage of the lowest and of the highest magnitudes (0 = exact min..max)
+#endif
+
+/// sparse-noise LIC and OLIC parameters (lengths in pixels)
+#ifndef SPARSE_DENSITY
+#define  SPARSE_DENSITY			0.04f		/// fraction of pixels that carry a bright dot in the sparse noise
+#endif
+#ifndef SPARSE_KERNEL_LENGTH
+#define  SPARSE_KERNEL_LENGTH	20.0f		/// half-length of the (symmetric, rippled) kernel used for sparse-noise LIC
+#endif
+#ifndef SPARSE_RIPPLE_WAVELENGTH
+#define  SPARSE_RIPPLE_WAVELENGTH	12.0f	/// ripple wavelength for sparse-noise LIC
+#endif
+#ifndef OLIC_KERNEL_LENGTH
+#define  OLIC_KERNEL_LENGTH		18.0f		/// length of the one-sided OLIC ramp (the "comet" length)
+#endif
+#ifndef OLIC_RAMP_PERIOD
+#define  OLIC_RAMP_PERIOD		(OLIC_KERNEL_LENGTH / 2.0f)	/// period of the ramp; = kernel length would give exactly one comet per dot, but uneven motion (see notes)
+#endif
+#ifndef SPARSE_RIPPLE_DEPTH
+#define  SPARSE_RIPPLE_DEPTH	0.6f		/// 1 = ripple goes all the way to zero (beaded lines); smaller = smoother lines, subtler motion
+#endif
+#ifndef SPARSE_WHITE_PERCENT
+#define  SPARSE_WHITE_PERCENT	95.0f		/// the raw value at this percentile (frame 0) is mapped to full brightness
+#endif
+#ifndef SPARSE_COLOR_GAIN
+#define  SPARSE_COLOR_GAIN		2.0f		/// like COLOR_GAIN, for the two sparse-noise images
 #endif
 #define  PI_F					3.14159265358979f
 
@@ -72,18 +98,42 @@ typedef struct
 	double*  vy;
 } VecLattice;
 
+typedef enum  {  MODE_LIC,  MODE_SPARSE_LIC,  MODE_OLIC  }  LicMode;
+
+/// everything the three renderers share
+typedef struct
+{
+	int				n_xres, n_yres;
+	float*			pVectr;				/// normalized vector field (image space)
+	unsigned char*	pColor;				/// per-pixel base color (from the vector magnitude)
+	unsigned char*	pNoiseWhite;		/// dense white noise
+	unsigned char*	pNoiseSparse;		/// sparse noise (shared by sparse-noise LIC and OLIC)
+	const char*		outPrefix;
+	float*			p_LUT0;				/// work buffers
+	float*			p_LUT1;
+	float*			pFloat;
+	unsigned char*	pTex;
+	unsigned char*	pImage;
+	unsigned char*	pRGB;
+} LicContext;
+
+void     RenderAnimation(LicContext*  c,  LicMode  mode,  const char*  tag);
 int      LoadPLYField(const char*  f_name,  VecLattice*  pLat);
 void     ResampleLattice(const VecLattice*  pLat,  int  n_xres,  int  n_yres,  float*  pVectr);
 void	 NormalizVectrs(int  n_xres,  int     n_yres,  float*   pVectr);
 void     GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1);
-void     GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase);
+void     GenRampFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  period,  float  phaseFrac);
+void     MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density);
+float    HighPercentile(int  n,  float*  pData,  float  percent);
+void	 QuantizeSparse(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  gain);
+void     GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase,  float  depth);
 void     MakeWhiteNoise(int  n_xres,  int     n_yres,  unsigned char*  pNoise);
 void	 FlowImagingLIC(int  n_xres,  int     n_yres,  float*   pVectr,   unsigned char*  pNoise,
-		float*  pFloat,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen);
+		float*  pFloat,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  normW);
 void	 QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  mean,  float  gain);
 void	 ComputeMagnitudes(int  n_pix,  float*  pVectr,  float*  pMag);
 void	 MakeMagnitudeColors(int  n_pix,  float*  pMag,  unsigned char*  pColor);
-void	 ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB);
+void	 ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB,  float  colorGain);
 void 	 WriteImage2PPM(int  n_xres,  int     n_yres,  unsigned char*  pRGB,       char*  f_name);
 
 
@@ -98,7 +148,8 @@ int	main(int argc, char** argv)
 	if(argc != 2)
 	{
 		printf("usage: %s field.ply\n", argv[0]);
-		printf("writes out/<field>_000.ppm, out/<field>_001.ppm, ...  (the out/ directory must exist)\n");
+		printf("writes out/<field>_lic_000.ppm ..., out/<field>_sparse_000.ppm ..., out/<field>_olic_000.ppm ...\n");
+		printf("(the out/ directory must exist)\n");
 		return 1;
 	}
 
@@ -119,7 +170,7 @@ int	main(int argc, char** argv)
 	/// stop right away if the output directory is missing (or not writable), instead of failing silently on every frame
 	{
 		char  probe[300];
-		snprintf(probe, sizeof(probe), "%s_000.ppm", outPrefix);
+		snprintf(probe, sizeof(probe), "%s_lic_000.ppm", outPrefix);
 		FILE*  fp = fopen(probe, "wb");
 		if(fp == NULL)
 		{
@@ -134,80 +185,116 @@ int	main(int argc, char** argv)
 	ResampleLattice(&lat, n_xres, n_yres, pVectr);
 	free(lat.vx);  free(lat.vy);
 
-	float*			p_LUT0 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
-	float*			p_LUT1 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
-	unsigned char*	pNoise = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
-	unsigned char*	pImage = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
-	float*			pFloat = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
-	float*			pMag   = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
-	unsigned char*	pColor = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres * 3 );
-	unsigned char*	pRGB   = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres * 3 );
-	float			mean = 127.5f,  gain = 1.0f;
-	char			f_name[300];
+	int				n_pix  = n_xres * n_yres;
+	float*			pMag   = (float*		 ) malloc( sizeof(float        ) * n_pix     );
+	LicContext		ctx;
+
+	ctx.n_xres = n_xres;  ctx.n_yres = n_yres;  ctx.pVectr = pVectr;  ctx.outPrefix = outPrefix;
+	ctx.pColor       = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix * 3 );
+	ctx.pNoiseWhite  = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
+	ctx.pNoiseSparse = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
+	ctx.p_LUT0       = (float*		   ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
+	ctx.p_LUT1       = (float*		   ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
+	ctx.pFloat       = (float*		   ) malloc( sizeof(float        ) * n_pix     );
+	ctx.pTex         = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
+	ctx.pImage       = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
+	ctx.pRGB         = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix * 3 );
 
 	/// vector magnitudes must be taken BEFORE the vectors are normalized; the colors are the same for every frame
-	ComputeMagnitudes(n_xres * n_yres, pVectr, pMag);
-	MakeMagnitudeColors(n_xres * n_yres, pMag, pColor);
+	ComputeMagnitudes(n_pix, pVectr, pMag);
+	MakeMagnitudeColors(n_pix, pMag, ctx.pColor);
 
-	/// the vector field and the noise texture are fixed for the whole animation
+	/// the vector field and both noise textures are fixed for all three animations
 	NormalizVectrs(n_xres, n_yres, pVectr);
-	MakeWhiteNoise(n_xres, n_yres, pNoise);
+	MakeWhiteNoise (n_xres, n_yres, ctx.pNoiseWhite);
+	MakeSparseNoise(n_xres, n_yres, ctx.pNoiseSparse, SPARSE_DENSITY);
+
+	RenderAnimation(&ctx, MODE_LIC,        "lic");
+	RenderAnimation(&ctx, MODE_SPARSE_LIC, "sparse");
+	RenderAnimation(&ctx, MODE_OLIC,       "olic");
+
+	free(pVectr);  free(pMag);  free(ctx.pColor);  free(ctx.pNoiseWhite);  free(ctx.pNoiseSparse);
+	free(ctx.p_LUT0);  free(ctx.p_LUT1);  free(ctx.pFloat);  free(ctx.pTex);  free(ctx.pImage);  free(ctx.pRGB);
+	return 0;
+}
 
 
-	/// PASS 1 (static, done once): short box-filter LIC of the white noise. Its output is noise that is already
-	/// smeared along the streamlines, and that becomes the input texture of the animated pass below.
-	if(FIRST_PASS_LENGTH > 0.0f)
+///		render one animated image sequence (NUM_FRAMES frames) in the given mode     ///
+///		MODE_LIC        dense white noise, windowed cosine-ripple kernel, optional static first pass     ///
+///		MODE_SPARSE_LIC sparse noise, the same kind of rippled symmetric kernel                          ///
+///		MODE_OLIC       the same sparse noise, one-sided ramp kernel (oriented "comets")                 ///
+void	RenderAnimation(LicContext*  c,  LicMode  mode,  const char*  tag)
+{
+	int				n_xres = c->n_xres,  n_yres = c->n_yres,  n_pix = n_xres * n_yres;
+	float			krnlen = (mode == MODE_LIC) ? LOWPASS_FILTR_LENGTH : ( (mode == MODE_SPARSE_LIC) ? SPARSE_KERNEL_LENGTH : OLIC_KERNEL_LENGTH );
+	float			colorGain = (mode == MODE_LIC) ? COLOR_GAIN : SPARSE_COLOR_GAIN;
+	float			mean = 127.5f,  gain = 1.0f;
+	unsigned char*	pTex = c->pNoiseSparse;
+	char			f_name[300];
+
+	if(mode == MODE_LIC)
 	{
-		double  sum = 0.0,  sum2 = 0.0;
-		int     n_pix = n_xres * n_yres;
+		/// PASS 1 (static, done once): short box-filter LIC of the white noise. Its output is noise that is already
+		/// smeared along the streamlines, and that becomes the input texture of the animated pass below.
+		pTex = c->pTex;
+		memcpy(pTex, c->pNoiseWhite, n_pix);
+		if(FIRST_PASS_LENGTH > 0.0f)
+		{
+			double  sum = 0.0,  sum2 = 0.0;
 
-		GenBoxFiltrLUT(DISCRETE_FILTER_SIZE, p_LUT0, p_LUT1);
-		FlowImagingLIC(n_xres, n_yres, pVectr, pNoise, pFloat, p_LUT0, p_LUT1, FIRST_PASS_LENGTH);
+			GenBoxFiltrLUT(DISCRETE_FILTER_SIZE, c->p_LUT0, c->p_LUT1);
+			FlowImagingLIC(n_xres, n_yres, c->pVectr, c->pNoiseWhite, c->pFloat, c->p_LUT0, c->p_LUT1, FIRST_PASS_LENGTH, 0.0f);
 
-		for(int  k = 0;  k < n_pix;  k ++)  {  sum += pFloat[k];  sum2 += (double)pFloat[k] * pFloat[k];  }
-		float  m1 = (float)(sum / n_pix);
-		float  s1 = (float)sqrt(sum2 / n_pix - (double)m1 * m1);
-		QuantizeImage(n_pix, pFloat, pNoise, m1, (s1 > 0.0f) ? FIRST_PASS_STD / s1 : 1.0f);	/// re-stretch the contrast that averaging removed
+			for(int  k = 0;  k < n_pix;  k ++)  {  sum += c->pFloat[k];  sum2 += (double)c->pFloat[k] * c->pFloat[k];  }
+			float  m1 = (float)(sum / n_pix);
+			float  s1 = (float)sqrt(sum2 / n_pix - (double)m1 * m1);
+			QuantizeImage(n_pix, c->pFloat, pTex, m1, (s1 > 0.0f) ? FIRST_PASS_STD / s1 : 1.0f);	/// re-stretch the contrast that averaging removed
+		}
 	}
 
-	/// PASS 2 (animated, once per frame): periodic phase-shifted kernel applied to the pass-1 texture
+	/// PASS 2 (animated, once per frame): only the filter changes from frame to frame
 	for(int  frame = 0;  frame < NUM_FRAMES;  frame ++)
 	{
-		float  phase = 2.0f * PI_F * frame / NUM_FRAMES;
+		float  frac = (float) frame / NUM_FRAMES;			/// fraction of one loop
+		float  normW = 0.0f;								/// 0 = normalize by the weight actually collected (dense LIC)
 
-		/// only the filter changes from frame to frame
-		GenRippleFiltrLUT(DISCRETE_FILTER_SIZE, p_LUT0, p_LUT1, LOWPASS_FILTR_LENGTH, RIPPLE_WAVELENGTH, phase);
-		FlowImagingLIC(n_xres, n_yres, pVectr, pNoise, pFloat, p_LUT0, p_LUT1, LOWPASS_FILTR_LENGTH);
+		if     (mode == MODE_LIC)         GenRippleFiltrLUT(DISCRETE_FILTER_SIZE, c->p_LUT0, c->p_LUT1, krnlen, RIPPLE_WAVELENGTH,        2.0f * PI_F * frac, 1.0f);
+		else if(mode == MODE_SPARSE_LIC)  GenRippleFiltrLUT(DISCRETE_FILTER_SIZE, c->p_LUT0, c->p_LUT1, krnlen, SPARSE_RIPPLE_WAVELENGTH, 2.0f * PI_F * frac, SPARSE_RIPPLE_DEPTH);
+		else                              GenRampFiltrLUT  (DISCRETE_FILTER_SIZE, c->p_LUT0, c->p_LUT1, krnlen, OLIC_RAMP_PERIOD,         frac);
+
+		/// with sparse noise most of the kernel sees black, so divide by the FULL kernel weight, not by what a
+		/// (possibly truncated) streamline collected; otherwise a lone dot near a boundary would blow up
+		if(mode != MODE_LIC)  normW = c->p_LUT0[DISCRETE_FILTER_SIZE - 1] + c->p_LUT1[DISCRETE_FILTER_SIZE - 1];
+
+		FlowImagingLIC(n_xres, n_yres, c->pVectr, pTex, c->pFloat, c->p_LUT0, c->p_LUT1, krnlen, normW);
 
 		/// calibrate the contrast mapping ONCE (on frame 0) and reuse it for every frame, so brightness does not pulse
 		if(frame == 0)
 		{
-			double  sum = 0.0,  sum2 = 0.0;
-			int     n_pix = n_xres * n_yres;
-			for(int  k = 0;  k < n_pix;  k ++)  {  sum += pFloat[k];  sum2 += (double)pFloat[k] * pFloat[k];  }
-			mean = (float)(sum / n_pix);
-			float  std = (float)sqrt(sum2 / n_pix - (double)mean * mean);
-			gain = (std > 0.0f) ? TARGET_STD / std : 1.0f;
-			printf("raw mean %.1f  raw std %.2f  ->  gain %.2f\n", mean, std, gain);
+			if(mode == MODE_LIC)
+			{
+				double  sum = 0.0,  sum2 = 0.0;
+				for(int  k = 0;  k < n_pix;  k ++)  {  sum += c->pFloat[k];  sum2 += (double)c->pFloat[k] * c->pFloat[k];  }
+				mean = (float)(sum / n_pix);
+				float  std = (float)sqrt(sum2 / n_pix - (double)mean * mean);
+				gain = (std > 0.0f) ? TARGET_STD / std : 1.0f;
+				printf("[%s] raw mean %.1f  raw std %.2f  ->  gain %.2f\n", tag, mean, std, gain);
+			}
+			else
+			{
+				float  hi = HighPercentile(n_pix, c->pFloat, SPARSE_WHITE_PERCENT);
+				gain = (hi > 0.0f) ? 255.0f / hi : 1.0f;
+				printf("[%s] %.1f percentile = %.2f  ->  gain %.2f\n", tag, SPARSE_WHITE_PERCENT, hi, gain);
+			}
 		}
-		QuantizeImage(n_xres * n_yres, pFloat, pImage, mean, gain);
+		if(mode == MODE_LIC)  QuantizeImage (n_pix, c->pFloat, c->pImage, mean, gain);
+		else                  QuantizeSparse(n_pix, c->pFloat, c->pImage, gain);
 
-		snprintf(f_name, sizeof(f_name), "%s_%03d.ppm", outPrefix, frame);
-		ColorizeImage(n_xres * n_yres, pImage, COLOR_BY_MAGNITUDE ? pColor : NULL, pRGB);
-		WriteImage2PPM(n_xres, n_yres, pRGB, f_name);
-		printf("wrote %s\n", f_name);
+		snprintf(f_name, sizeof(f_name), "%s_%s_%03d.ppm", c->outPrefix, tag, frame);
+		ColorizeImage(n_pix, c->pImage, COLOR_BY_MAGNITUDE ? c->pColor : NULL, c->pRGB, colorGain);
+		WriteImage2PPM(n_xres, n_yres, c->pRGB, f_name);
 	}
-
-	free(pVectr);	pVectr = NULL;
-	free(p_LUT0);	p_LUT0 = NULL;
-	free(p_LUT1);	p_LUT1 = NULL;
-	free(pNoise);	pNoise = NULL;
-	free(pImage);	pImage = NULL;
-	free(pFloat);	pFloat = NULL;
-	free(pMag);		pMag   = NULL;
-	free(pColor);	pColor = NULL;
-	free(pRGB);		pRGB   = NULL;
-	return 0;
+	printf("[%s] wrote %d frames: %s_%s_000.ppm ...\n", tag, NUM_FRAMES, c->outPrefix, tag);
 }
 
 
@@ -407,10 +494,11 @@ void    GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1)
 
 
 ///		periodic filter kernel k(s) = Hanning window * (1 + cos(omega*s + phase)) / 2, s = signed arc length     ///
-static float	RippleKernel(float  s,  float  krnlen,  float  omega,  float  phase)
+static float	RippleKernel(float  s,  float  krnlen,  float  omega,  float  phase,  float  depth)
 {
 	float  window = 0.5f * (1.0f + cosf(PI_F * s / krnlen));
 	float  ripple = 0.5f * (1.0f + cosf(omega * s + phase));
+	if(depth < 1.0f)  ripple = 1.0f - depth * (1.0f - ripple);		/// depth 1 = full ripple (0..1), depth 0 = no ripple at all
 	return window * ripple;
 }
 
@@ -419,7 +507,7 @@ static float	RippleKernel(float  s,  float  krnlen,  float  omega,  float  phase
 ///		LUT[i] = integral of the kernel from 0 to s_i = i * krnlen / (LUTsiz-1)     ///
 ///		p_LUT0 : forward  half, k(+s)  (phase  +phi)                               ///
 ///		p_LUT1 : backward half, k(-s)  (phase  -phi, since cos is even)            ///
-void    GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase)
+void    GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase,  float  depth)
 {
 	float  ds    = krnlen / (LUTsiz - 1);
 	float  omega = 2.0f * PI_F / wavelen;
@@ -429,8 +517,8 @@ void    GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float 
 	{
 		float  s0 = (i - 1) * ds;
 		float  s1 =  i      * ds;
-		p_LUT0[i] = p_LUT0[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega,  phase) + RippleKernel(s1, krnlen, omega,  phase) );
-		p_LUT1[i] = p_LUT1[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega, -phase) + RippleKernel(s1, krnlen, omega, -phase) );
+		p_LUT0[i] = p_LUT0[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega,  phase, depth) + RippleKernel(s1, krnlen, omega,  phase, depth) );
+		p_LUT1[i] = p_LUT1[i-1] + 0.5f * ds * ( RippleKernel(s0, krnlen, omega, -phase, depth) + RippleKernel(s1, krnlen, omega, -phase, depth) );
 	}
 }
 
@@ -496,7 +584,7 @@ void	MakeMagnitudeColors(int  n_pix,  float*  pMag,  unsigned char*  pColor)
 
 
 ///		combine the gray LIC image with the base colors (pColor == NULL gives plain gray)     ///
-void	ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB)
+void	ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB,  float  colorGain)
 {
 	for(int  k = 0;  k < n_pix;  k ++)
 	{
@@ -505,7 +593,7 @@ void	ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,
 			pRGB[3*k] = pRGB[3*k + 1] = pRGB[3*k + 2] = pImage[k];
 			continue;
 		}
-		float  f = COLOR_GAIN * pImage[k] / 255.0f;
+		float  f = colorGain * pImage[k] / 255.0f;
 		f = (f > 1.0f) ? 1.0f : f;
 		for(int  c = 0;  c < 3;  c ++)  pRGB[3*k + c] = (unsigned char)( pColor[3*k + c] * f + 0.5f );
 	}
@@ -529,10 +617,67 @@ void	WriteImage2PPM(int  n_xres,  int  n_yres,  unsigned char*  pRGB,  char*  f_
 }
 
 
+///		sparse noise: a fraction `density` of the pixels are bright dots (255), all others are black     ///
+void	MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density)
+{
+	for(int  k = 0;  k < n_xres * n_yres;  k ++)
+		pNoise[k] = ( rand() < density * ((double)RAND_MAX + 1.0) ) ? 255 : 0;
+}
+
+
+///		value below which `percent` % of the data lies     ///
+float	HighPercentile(int  n,  float*  pData,  float  percent)
+{
+	float*  sorted = (float*) malloc( sizeof(float) * n );
+	memcpy(sorted, pData, sizeof(float) * n);
+	qsort(sorted, n, sizeof(float), CmpFloat);
+	int    k = (int)( n * percent / 100.0f );
+	float  v = sorted[(k < n) ? k : n - 1];
+	free(sorted);
+	return v;
+}
+
+
+///		sparse-noise images keep a black background: plain gain, no offset     ///
+void	QuantizeSparse(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  gain)
+{
+	for(int  k = 0;  k < n_pix;  k ++)
+	{
+		float  v = gain * pFloat[k];
+		pImage[k] = (unsigned char)( (v < 0.0f) ? 0.0f : ( (v > 255.0f) ? 255.0f : v ) );
+	}
+}
+
+
+///		OLIC ramp kernel: one-sided, so a dot only lights up the streamline that leads INTO it (a "comet" with its head     ///
+///		at the dot and its tail trailing upstream). The ramp falls from 1 to 0 over `period`; shifting the ramp along s   ///
+///		by phaseFrac * period moves the comet heads downstream. A half-Hanning window fades the far end smoothly.          ///
+///		Only the forward LUT is filled; the backward LUT stays zero, which FlowImagingLIC takes as "don't trace backward". ///
+static float	RampKernel(float  s,  float  krnlen,  float  period,  float  shift)
+{
+	float  window = 0.5f * (1.0f + cosf(PI_F * s / krnlen));
+	float  u      = fmodf(s + shift, period) / period;			/// position inside the current ramp period, 0..1
+	return window * (1.0f - u);
+}
+
+void    GenRampFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  period,  float  phaseFrac)
+{
+	float  ds    = krnlen / (LUTsiz - 1);
+	float  shift = phaseFrac * period;
+
+	p_LUT0[0] = p_LUT1[0] = 0.0f;
+	for(int  i = 1;  i < LUTsiz;  i ++)
+	{
+		p_LUT0[i] = p_LUT0[i-1] + 0.5f * ds * ( RampKernel((i - 1) * ds, krnlen, period, shift) + RampKernel(i * ds, krnlen, period, shift) );
+		p_LUT1[i] = 0.0f;
+	}
+}
+
+
 ///		flow imaging (visualization) through Line Integral Convolution     ///
 ///		(unchanged from MiniLIC.c except for the final contrast gain)       ///
 void	FlowImagingLIC(int     n_xres,  int     n_yres,  float*  pVectr,  unsigned char*  pNoise,  float*  pFloat,
-		float*  p_LUT0,  float*  p_LUT1,  float   krnlen)
+		float*  p_LUT0,  float*  p_LUT1,  float   krnlen,  float   normW)
 {
 	int		vec_id;
 	int		advDir;
@@ -565,6 +710,8 @@ void	FlowImagingLIC(int     n_xres,  int     n_yres,  float*  pVectr,  unsigned 
 
 			for(advDir = 0;  advDir < 2;  advDir ++)
 			{
+				if(advDir == 1 && p_LUT1[DISCRETE_FILTER_SIZE - 1] <= 0.0f)  continue;		/// one-sided kernel (OLIC): nothing to trace backward
+
 				advcts = 0;
 				curLen = 0.0f;
 				clp0_x = i + 0.5f;
@@ -626,7 +773,7 @@ void	FlowImagingLIC(int     n_xres,  int     n_yres,  float*  pVectr,  unsigned 
 			}
 
 			///normalize the accumulated composite texture///
-			texVal = (t_acum[0] + t_acum[1]) / (w_acum[0] + w_acum[1]);
+			texVal = (normW > 0.0f) ? (t_acum[0] + t_acum[1]) / normW : (t_acum[0] + t_acum[1]) / (w_acum[0] + w_acum[1]);
 
 			///store the raw (unscaled) result; contrast mapping is done once for the whole animation///
 			pFloat[j * n_xres + i] = texVal;
