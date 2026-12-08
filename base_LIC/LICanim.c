@@ -19,9 +19,12 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <stddef.h>
 
 
-#define  SQUARE_FLOW_FIELD_SZ	800
+
+#define  SQUARE_FLOW_FIELD_SZ	400			/// image width in pixels (height follows the lattice aspect ratio)
 #define	 DISCRETE_FILTER_SIZE	2048
 #ifndef LOWPASS_FILTR_LENGTH
 #define  LOWPASS_FILTR_LENGTH	40.00000f		/// half-length of the kernel window, in pixels
@@ -43,7 +46,7 @@
 #define  TARGET_STD				55.0f		/// desired std-dev of output gray levels (contrast), calibrated on frame 0
 #endif
 #ifndef FIRST_PASS_LENGTH
-#define  FIRST_PASS_LENGTH		4.0f		/// kernel length of the static pre-pass that makes the noise streamline-coherent (0 = skip it)
+#define  FIRST_PASS_LENGTH		8.0f		/// kernel length of the static pre-pass that makes the noise streamline-coherent (0 = skip it)
 #endif
 #ifndef FIRST_PASS_STD
 #define  FIRST_PASS_STD			60.0f		/// contrast the pre-pass output is stretched to before it becomes the 2nd-pass input
@@ -51,7 +54,17 @@
 #define  PI_F					3.14159265358979f
 
 
-void     SyntheszSaddle(int  n_xres,  int     n_yres,  float*   pVectr);
+/// a regular lattice of 2D vectors read from a PLY file
+typedef struct
+{
+	int      nx, ny;				/// number of lattice points along x and y
+	double   x0, x1, y0, y1;		/// extent of the lattice in world coordinates
+	double*  vx;					/// vx[iy * nx + ix]  (ix, iy counted upward from x0, y0)
+	double*  vy;
+} VecLattice;
+
+int      LoadPLYField(const char*  f_name,  VecLattice*  pLat);
+void     ResampleLattice(const VecLattice*  pLat,  int  n_xres,  int  n_yres,  float*  pVectr);
 void	 NormalizVectrs(int  n_xres,  int     n_yres,  float*   pVectr);
 void     GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1);
 void     GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase);
@@ -62,23 +75,51 @@ void	 QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float
 void 	 WriteImage2PPM(int  n_xres,  int     n_yres,  unsigned char*  pImage,     char*  f_name);
 
 
-int	main()
+int	main(int argc, char** argv)
 {
+	char			outPrefix[256];
 	int				n_xres = SQUARE_FLOW_FIELD_SZ;
 	int				n_yres = SQUARE_FLOW_FIELD_SZ;
-	float*			pVectr = (float*         ) malloc( sizeof(float        ) * n_xres * n_yres * 2 );
+	float*			pVectr = NULL;
+	VecLattice		lat;
+
+	if(argc != 2)
+	{
+		printf("usage: %s field.ply\n", argv[0]);
+		printf("writes out/<field>_000.ppm, out/<field>_001.ppm, ...  (the out/ directory must exist)\n");
+		return 1;
+	}
+
+	/// output prefix = "out/" + input file name without its directory and extension
+	{
+		const char*  base = argv[1];
+		for(const char*  p = argv[1];  *p != '\0';  p ++)  if(*p == '/' || *p == '\\')  base = p + 1;
+		snprintf(outPrefix, sizeof(outPrefix), "out/%s", base);
+		char*  dot = strrchr(outPrefix + 4, '.');
+		if(dot != NULL)  *dot = '\0';
+	}
+
+	if(LoadPLYField(argv[1], &lat) != 0)  return 1;
+	n_yres = (int)( n_xres * (lat.y1 - lat.y0) / (lat.x1 - lat.x0) + 0.5 );
+	printf("%s: %d x %d lattice, x in [%g, %g], y in [%g, %g]  ->  %d x %d image\n",
+		argv[1], lat.nx, lat.ny, lat.x0, lat.x1, lat.y0, lat.y1, n_xres, n_yres);
+
+	pVectr = (float*) malloc( sizeof(float) * n_xres * n_yres * 2 );
+	ResampleLattice(&lat, n_xres, n_yres, pVectr);
+	free(lat.vx);  free(lat.vy);
+
 	float*			p_LUT0 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
 	float*			p_LUT1 = (float*		 ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
 	unsigned char*	pNoise = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
 	unsigned char*	pImage = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
 	float*			pFloat = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
 	float			mean = 127.5f,  gain = 1.0f;
-	char			f_name[64];
+	char			f_name[300];
 
 	/// the vector field and the noise texture are fixed for the whole animation
-	SyntheszSaddle(n_xres, n_yres, pVectr);
 	NormalizVectrs(n_xres, n_yres, pVectr);
 	MakeWhiteNoise(n_xres, n_yres, pNoise);
+
 
 	/// PASS 1 (static, done once): short box-filter LIC of the white noise. Its output is noise that is already
 	/// smeared along the streamlines, and that becomes the input texture of the animated pass below.
@@ -118,7 +159,7 @@ int	main()
 		}
 		QuantizeImage(n_xres * n_yres, pFloat, pImage, mean, gain);
 
-		sprintf(f_name, "LIC_%03d.ppm", frame);
+		snprintf(f_name, sizeof(f_name), "%s_%03d.ppm", outPrefix, frame);
 		WriteImage2PPM(n_xres, n_yres, pImage, f_name);
 		printf("wrote %s\n", f_name);
 	}
@@ -133,15 +174,154 @@ int	main()
 }
 
 
-///		synthesize a saddle-shaped vector field     ///
-void	SyntheszSaddle(int  n_xres,  int  n_yres,  float*  pVectr)
+///		one vertex of the PLY file (only the fields we need)     ///
+typedef struct  {  double x, y, vx, vy;  }  PlyVert;
+
+
+///		minimal ASCII-only PLY reader: finds x, y, vx, vy among the vertex properties of the vertex element     ///
+static int	ReadPLYVertices(const char*  f_name,  int*  pnv,  PlyVert**  pverts)
 {
+	FILE*	fp = fopen(f_name, "r");
+	char	line[1024],  word[64],  name[64];
+	int		nverts = 0,  count = 0,  nprop = 0,  nvprop = 0,  inVertex = 0,  col[4] = { -1, -1, -1, -1 };
+	PlyVert*	verts = NULL;
+
+	if(fp == NULL)  {  printf("Can't open PLY file %s\n", f_name);  return -1;  }
+
+	while(fgets(line, sizeof(line), fp) != NULL)
+	{
+		if(strncmp(line, "format", 6) == 0 && strstr(line, "ascii") == NULL)  {  printf("%s: only ASCII PLY is supported by the built-in reader\n", f_name);  fclose(fp);  return -1;  }
+		if(sscanf(line, "element %63s %d", word, &count) == 2)
+		{
+			inVertex = (strcmp(word, "vertex") == 0);
+			if(inVertex)  nverts = count;				/// ignore the counts of other elements (e.g. faces)
+			if(inVertex)  nprop = 0;
+		}
+		if(inVertex && sscanf(line, "property %*s %63s", name) == 1)
+		{
+			if(strcmp(name, "x" ) == 0)  col[0] = nprop;
+			if(strcmp(name, "y" ) == 0)  col[1] = nprop;
+			if(strcmp(name, "vx") == 0)  col[2] = nprop;
+			if(strcmp(name, "vy") == 0)  col[3] = nprop;
+			nprop ++;
+			nvprop = nprop;
+		}
+		if(strncmp(line, "end_header", 10) == 0)  break;
+	}
+	if(nverts < 4 || col[0] < 0 || col[1] < 0 || col[2] < 0 || col[3] < 0)  {  printf("%s: vertex element needs x, y, vx, vy\n", f_name);  fclose(fp);  return -1;  }
+
+	verts = (PlyVert*) malloc( sizeof(PlyVert) * nverts );
+	for(int  k = 0;  k < nverts;  k ++)
+	{
+		double  val[64];
+		if(fgets(line, sizeof(line), fp) == NULL)  {  printf("%s: file ends early\n", f_name);  free(verts);  fclose(fp);  return -1;  }
+		char*  p = line;
+		for(int  c = 0;  c < nvprop && c < 64;  c ++)  {  char*  e;  val[c] = strtod(p, &e);  p = e;  }
+		verts[k].x = val[col[0]];  verts[k].y = val[col[1]];  verts[k].vx = val[col[2]];  verts[k].vy = val[col[3]];
+	}
+	fclose(fp);
+	*pnv = nverts;  *pverts = verts;
+	return 0;
+}
+
+static int	AddUnique(double*  a,  int  n,  double  v,  double  tol)
+{
+	for(int  k = 0;  k < n;  k ++)  if(fabs(a[k] - v) <= tol)  return n;
+	a[n] = v;
+	return n + 1;
+}
+
+static int	CmpDouble(const void*  p,  const void*  q)
+{
+	double  d = *(const double*)p - *(const double*)q;
+	return (d > 0.0) - (d < 0.0);
+}
+
+
+///		load a PLY file whose vertices form a regular lattice, and store the vectors in a VecLattice     ///
+///		(the x, y positions define the grid; vertex order in the file does not matter)                   ///
+int		LoadPLYField(const char*  f_name,  VecLattice*  pLat)
+{
+	int			nv = 0,  nx = 0,  ny = 0;
+	PlyVert*	v = NULL;
+	double		xmin, xmax, ymin, ymax, tol, dx, dy;
+
+	if(ReadPLYVertices(f_name, &nv, &v) != 0)  return -1;
+
+	xmin = xmax = v[0].x;  ymin = ymax = v[0].y;
+	for(int  k = 1;  k < nv;  k ++)
+	{
+		if(v[k].x < xmin)  xmin = v[k].x;
+		if(v[k].x > xmax)  xmax = v[k].x;
+		if(v[k].y < ymin)  ymin = v[k].y;
+		if(v[k].y > ymax)  ymax = v[k].y;
+	}
+	tol = 1.0e-6 * fmax(1.0, fmax(xmax - xmin, ymax - ymin));
+
+	double*  xs = (double*) malloc( sizeof(double) * nv );
+	double*  ys = (double*) malloc( sizeof(double) * nv );
+	for(int  k = 0;  k < nv;  k ++)  {  nx = AddUnique(xs, nx, v[k].x, tol);  ny = AddUnique(ys, ny, v[k].y, tol);  }
+
+	if(nx < 2 || ny < 2 || nx * ny != nv)
+	{
+		printf("%s: vertices do not form a regular lattice (%d distinct x, %d distinct y, %d vertices)\n", f_name, nx, ny, nv);
+		free(v);  free(xs);  free(ys);  return -1;
+	}
+	qsort(xs, nx, sizeof(double), CmpDouble);
+	qsort(ys, ny, sizeof(double), CmpDouble);
+	dx = (xs[nx-1] - xs[0]) / (nx - 1);
+	dy = (ys[ny-1] - ys[0]) / (ny - 1);
+	for(int  k = 1;  k < nx;  k ++)  if(fabs((xs[k] - xs[k-1]) - dx) > 1.0e-4 * dx)  {  printf("%s: lattice spacing in x is not uniform\n", f_name);  free(v);  free(xs);  free(ys);  return -1;  }
+	for(int  k = 1;  k < ny;  k ++)  if(fabs((ys[k] - ys[k-1]) - dy) > 1.0e-4 * dy)  {  printf("%s: lattice spacing in y is not uniform\n", f_name);  free(v);  free(xs);  free(ys);  return -1;  }
+
+	pLat->nx = nx;  pLat->ny = ny;
+	pLat->x0 = xs[0];  pLat->x1 = xs[nx-1];
+	pLat->y0 = ys[0];  pLat->y1 = ys[ny-1];
+	pLat->vx = (double*) calloc(nv, sizeof(double));
+	pLat->vy = (double*) calloc(nv, sizeof(double));
+
+	char*  filled = (char*) calloc(nv, 1);
+	for(int  k = 0;  k < nv;  k ++)
+	{
+		int  ix = (int) floor((v[k].x - xs[0]) / dx + 0.5);
+		int  iy = (int) floor((v[k].y - ys[0]) / dy + 0.5);
+		if(ix < 0 || ix >= nx || iy < 0 || iy >= ny || filled[iy * nx + ix])
+		{
+			printf("%s: duplicate or misplaced lattice vertex\n", f_name);
+			free(v);  free(xs);  free(ys);  free(filled);  free(pLat->vx);  free(pLat->vy);  return -1;
+		}
+		filled[iy * nx + ix] = 1;
+		pLat->vx[iy * nx + ix] = v[k].vx;
+		pLat->vy[iy * nx + ix] = v[k].vy;
+	}
+	free(v);  free(xs);  free(ys);  free(filled);
+	return 0;
+}
+
+
+///		bilinearly resample the lattice onto the image pixel grid (pVectr holds image-space vectors)     ///
+///		world y points up but image rows count downward, so row 0 is y1 and the y component is negated    ///
+void	ResampleLattice(const VecLattice*  pLat,  int  n_xres,  int  n_yres,  float*  pVectr)
+{
+	double  dx = (pLat->x1 - pLat->x0) / (pLat->nx - 1);
+	double  dy = (pLat->y1 - pLat->y0) / (pLat->ny - 1);
+
 	for(int  j = 0;  j < n_yres;  j ++)
 		for(int  i = 0;  i < n_xres;  i ++)
 		{
-			int	 index = (  (n_yres - 1 - j) * n_xres + i  )  <<  1;
-			pVectr[index    ] = - ( j / (n_yres - 1.0f) - 0.5f );
-			pVectr[index + 1] =     i / (n_xres - 1.0f) - 0.5f;
+			double  wx = pLat->x0 + (i + 0.5) / n_xres * (pLat->x1 - pLat->x0);		/// world position of the pixel centre
+			double  wy = pLat->y1 - (j + 0.5) / n_yres * (pLat->y1 - pLat->y0);
+			double  u  = (wx - pLat->x0) / dx;
+			double  w  = (wy - pLat->y0) / dy;
+			int     iu = (int) u;   if(iu > pLat->nx - 2)  iu = pLat->nx - 2;
+			int     iw = (int) w;   if(iw > pLat->ny - 2)  iw = pLat->ny - 2;
+			double  fu = u - iu,  fw = w - iw;
+			int     k00 = iw * pLat->nx + iu,  k10 = k00 + 1,  k01 = k00 + pLat->nx,  k11 = k01 + 1;
+			double  vx = (1-fu)*(1-fw)*pLat->vx[k00] + fu*(1-fw)*pLat->vx[k10] + (1-fu)*fw*pLat->vx[k01] + fu*fw*pLat->vx[k11];
+			double  vy = (1-fu)*(1-fw)*pLat->vy[k00] + fu*(1-fw)*pLat->vy[k10] + (1-fu)*fw*pLat->vy[k01] + fu*fw*pLat->vy[k11];
+			int     index = (j * n_xres + i) << 1;
+			pVectr[index    ] = (float)  vx;
+			pVectr[index + 1] = (float) -vy;
 		}
 }
 
