@@ -51,6 +51,15 @@
 #ifndef FIRST_PASS_STD
 #define  FIRST_PASS_STD			60.0f		/// contrast the pre-pass output is stretched to before it becomes the 2nd-pass input
 #endif
+#ifndef COLOR_BY_MAGNITUDE
+#define  COLOR_BY_MAGNITUDE		1			/// 1 = tint the LIC image by vector magnitude (blue = slow ... red = fast), 0 = plain gray
+#endif
+#ifndef COLOR_GAIN
+#define  COLOR_GAIN				1.0f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
+#endif
+#ifndef COLOR_CLIP_PERCENT
+#define  COLOR_CLIP_PERCENT		1.0f		/// the color range ignores this percentage of the lowest and of the highest magnitudes (0 = exact min..max)
+#endif
 #define  PI_F					3.14159265358979f
 
 
@@ -72,7 +81,10 @@ void     MakeWhiteNoise(int  n_xres,  int     n_yres,  unsigned char*  pNoise);
 void	 FlowImagingLIC(int  n_xres,  int     n_yres,  float*   pVectr,   unsigned char*  pNoise,
 		float*  pFloat,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen);
 void	 QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  mean,  float  gain);
-void 	 WriteImage2PPM(int  n_xres,  int     n_yres,  unsigned char*  pImage,     char*  f_name);
+void	 ComputeMagnitudes(int  n_pix,  float*  pVectr,  float*  pMag);
+void	 MakeMagnitudeColors(int  n_pix,  float*  pMag,  unsigned char*  pColor);
+void	 ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB);
+void 	 WriteImage2PPM(int  n_xres,  int     n_yres,  unsigned char*  pRGB,       char*  f_name);
 
 
 int	main(int argc, char** argv)
@@ -104,6 +116,20 @@ int	main(int argc, char** argv)
 	printf("%s: %d x %d lattice, x in [%g, %g], y in [%g, %g]  ->  %d x %d image\n",
 		argv[1], lat.nx, lat.ny, lat.x0, lat.x1, lat.y0, lat.y1, n_xres, n_yres);
 
+	/// stop right away if the output directory is missing (or not writable), instead of failing silently on every frame
+	{
+		char  probe[300];
+		snprintf(probe, sizeof(probe), "%s_000.ppm", outPrefix);
+		FILE*  fp = fopen(probe, "wb");
+		if(fp == NULL)
+		{
+			printf("Can't write %s  --  does the out/ directory exist?\n", probe);
+			free(lat.vx);  free(lat.vy);
+			return 1;
+		}
+		fclose(fp);  remove(probe);
+	}
+
 	pVectr = (float*) malloc( sizeof(float) * n_xres * n_yres * 2 );
 	ResampleLattice(&lat, n_xres, n_yres, pVectr);
 	free(lat.vx);  free(lat.vy);
@@ -113,8 +139,15 @@ int	main(int argc, char** argv)
 	unsigned char*	pNoise = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
 	unsigned char*	pImage = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres     );
 	float*			pFloat = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
+	float*			pMag   = (float*		 ) malloc( sizeof(float        ) * n_xres * n_yres     );
+	unsigned char*	pColor = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres * 3 );
+	unsigned char*	pRGB   = (unsigned char* ) malloc( sizeof(unsigned char) * n_xres * n_yres * 3 );
 	float			mean = 127.5f,  gain = 1.0f;
 	char			f_name[300];
+
+	/// vector magnitudes must be taken BEFORE the vectors are normalized; the colors are the same for every frame
+	ComputeMagnitudes(n_xres * n_yres, pVectr, pMag);
+	MakeMagnitudeColors(n_xres * n_yres, pMag, pColor);
 
 	/// the vector field and the noise texture are fixed for the whole animation
 	NormalizVectrs(n_xres, n_yres, pVectr);
@@ -160,7 +193,8 @@ int	main(int argc, char** argv)
 		QuantizeImage(n_xres * n_yres, pFloat, pImage, mean, gain);
 
 		snprintf(f_name, sizeof(f_name), "%s_%03d.ppm", outPrefix, frame);
-		WriteImage2PPM(n_xres, n_yres, pImage, f_name);
+		ColorizeImage(n_xres * n_yres, pImage, COLOR_BY_MAGNITUDE ? pColor : NULL, pRGB);
+		WriteImage2PPM(n_xres, n_yres, pRGB, f_name);
 		printf("wrote %s\n", f_name);
 	}
 
@@ -170,6 +204,9 @@ int	main(int argc, char** argv)
 	free(pNoise);	pNoise = NULL;
 	free(pImage);	pImage = NULL;
 	free(pFloat);	pFloat = NULL;
+	free(pMag);		pMag   = NULL;
+	free(pColor);	pColor = NULL;
+	free(pRGB);		pRGB   = NULL;
 	return 0;
 }
 
@@ -411,24 +448,82 @@ void	QuantizeImage(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float 
 }
 
 
-///		write the LIC image to a PPM file     ///
-void	WriteImage2PPM(int  n_xres,  int  n_yres,  unsigned char*  pImage,  char*  f_name)
+///		per-pixel magnitude of the (not yet normalized) image-space vector field     ///
+void	ComputeMagnitudes(int  n_pix,  float*  pVectr,  float*  pMag)
+{
+	for(int  k = 0;  k < n_pix;  k ++)
+		pMag[k] = (float) sqrt( (double)(pVectr[2*k] * pVectr[2*k] + pVectr[2*k+1] * pVectr[2*k+1]) );
+}
+
+
+///		"jet"-style color ramp: t = 0 -> dark blue, then cyan, green, yellow, and t = 1 -> dark red     ///
+static float	RampChannel(float  t,  float  centre)
+{
+	float  v = 1.5f - fabsf(4.0f * t - centre);
+	return (v < 0.0f) ? 0.0f : ( (v > 1.0f) ? 1.0f : v );
+}
+
+static int	CmpFloat(const void*  p,  const void*  q)
+{
+	float  d = *(const float*)p - *(const float*)q;
+	return (d > 0.0f) - (d < 0.0f);
+}
+
+///		map each pixel's magnitude to a base color. The color range is the range of magnitudes actually present in     ///
+///		this file, with the lowest and highest COLOR_CLIP_PERCENT % ignored so that a few extreme vectors cannot        ///
+///		squeeze everything else into one color.                                                                           ///
+void	MakeMagnitudeColors(int  n_pix,  float*  pMag,  unsigned char*  pColor)
+{
+	float*  sorted = (float*) malloc( sizeof(float) * n_pix );
+	memcpy(sorted, pMag, sizeof(float) * n_pix);
+	qsort(sorted, n_pix, sizeof(float), CmpFloat);
+
+	int    clip = (int)( n_pix * COLOR_CLIP_PERCENT / 100.0f );
+	float  mn = sorted[clip],  mx = sorted[n_pix - 1 - clip];
+	float  range = (mx > mn) ? (mx - mn) : 1.0f;
+	printf("color range: magnitude %g (blue) ... %g (red)   [file min %g, max %g]\n", mn, mx, sorted[0], sorted[n_pix - 1]);
+	free(sorted);
+
+	for(int  k = 0;  k < n_pix;  k ++)
+	{
+		float  t = (pMag[k] - mn) / range;
+		t = (t < 0.0f) ? 0.0f : ( (t > 1.0f) ? 1.0f : t );		/// magnitudes outside the clipped range take the end colors
+		pColor[3*k    ] = (unsigned char)( 255.0f * RampChannel(t, 3.0f) + 0.5f );		/// red
+		pColor[3*k + 1] = (unsigned char)( 255.0f * RampChannel(t, 2.0f) + 0.5f );		/// green
+		pColor[3*k + 2] = (unsigned char)( 255.0f * RampChannel(t, 1.0f) + 0.5f );		/// blue
+	}
+}
+
+
+///		combine the gray LIC image with the base colors (pColor == NULL gives plain gray)     ///
+void	ColorizeImage(int  n_pix,  unsigned char*  pImage,  unsigned char*  pColor,  unsigned char*  pRGB)
+{
+	for(int  k = 0;  k < n_pix;  k ++)
+	{
+		if(pColor == NULL)
+		{
+			pRGB[3*k] = pRGB[3*k + 1] = pRGB[3*k + 2] = pImage[k];
+			continue;
+		}
+		float  f = COLOR_GAIN * pImage[k] / 255.0f;
+		f = (f > 1.0f) ? 1.0f : f;
+		for(int  c = 0;  c < 3;  c ++)  pRGB[3*k + c] = (unsigned char)( pColor[3*k + c] * f + 0.5f );
+	}
+}
+
+
+///		write an RGB image (3 bytes per pixel) to a binary PPM file     ///
+void	WriteImage2PPM(int  n_xres,  int  n_yres,  unsigned char*  pRGB,  char*  f_name)
 {
 	FILE*	o_file;
 	if(   ( o_file = fopen(f_name, "wb") )  ==  NULL   )
 	{
-		printf("Can't open output file\n");
+		printf("Can't open output file %s\n", f_name);
 		return;
 	}
 
 	fprintf(o_file, "P6\n%d %d\n255\n", n_xres, n_yres);
-
-	for(int  j = 0;  j < n_yres;  j ++)
-		for(int  i = 0;  i < n_xres;  i ++)
-		{
-			unsigned  char	unchar = pImage[j * n_xres + i];
-			fputc(unchar, o_file);  fputc(unchar, o_file);  fputc(unchar, o_file);
-		}
+	fwrite(pRGB, 1, (size_t) n_xres * n_yres * 3, o_file);
 
 	fclose (o_file);	o_file = NULL;
 }
