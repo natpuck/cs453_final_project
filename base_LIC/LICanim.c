@@ -24,7 +24,7 @@
 
 
 
-#define  SQUARE_FLOW_FIELD_SZ	400			/// image width in pixels (height follows the lattice aspect ratio)
+#define  SQUARE_FLOW_FIELD_SZ	800			/// image width in pixels (height follows the lattice aspect ratio)
 #define	 DISCRETE_FILTER_SIZE	2048
 #ifndef LOWPASS_FILTR_LENGTH
 #define  LOWPASS_FILTR_LENGTH	40.00000f		/// half-length of the kernel window, in pixels
@@ -55,7 +55,7 @@
 #define  COLOR_BY_MAGNITUDE		1			/// 1 = tint the LIC image by vector magnitude (blue = slow ... red = fast), 0 = plain gray
 #endif
 #ifndef COLOR_GAIN
-#define  COLOR_GAIN				1.1f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
+#define  COLOR_GAIN				1.6f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
 #endif
 #ifndef COLOR_CLIP_PERCENT
 #define  COLOR_CLIP_PERCENT		1.0f		/// the color range ignores this percentage of the lowest and of the highest magnitudes (0 = exact min..max)
@@ -72,10 +72,10 @@
 #define  SPARSE_RIPPLE_WAVELENGTH	12.0f	/// ripple wavelength for sparse-noise LIC
 #endif
 #ifndef OLIC_KERNEL_LENGTH
-#define  OLIC_KERNEL_LENGTH		18.0f		/// length of the one-sided OLIC ramp (the "comet" length)
+#define  OLIC_KERNEL_LENGTH		36.0f		/// length of the one-sided OLIC kernel: how far along the flow a dot's comets can appear
 #endif
 #ifndef OLIC_RAMP_PERIOD
-#define  OLIC_RAMP_PERIOD		(OLIC_KERNEL_LENGTH / 2.0f)	/// period of the ramp; = kernel length would give exactly one comet per dot, but uneven motion (see notes)
+#define  OLIC_RAMP_PERIOD		12.0f		/// spacing of the comets that trail along the flow from each dot (kernel length / period = comets per dot)
 #endif
 #ifndef SPARSE_RIPPLE_DEPTH
 #define  SPARSE_RIPPLE_DEPTH	0.6f		/// 1 = ripple goes all the way to zero (beaded lines); smaller = smoother lines, subtler motion
@@ -85,6 +85,30 @@
 #endif
 #ifndef SPARSE_COLOR_GAIN
 #define  SPARSE_COLOR_GAIN		2.0f		/// like COLOR_GAIN, for the two sparse-noise images
+#endif
+#ifndef SPARSE_DOT_SIGMA
+#define  SPARSE_DOT_SIGMA		0.0f		/// 0 = one-pixel dots; > 0 = soft round dots with this Gaussian radius in pixels (wider, cleaner comets)
+#endif
+#ifndef OLIC_RAMP_POWER
+#define  OLIC_RAMP_POWER		1.5f		/// comet shape (1 - u)^power: 1 = linear taper, larger = brighter head, shorter visible tail
+#endif
+#ifndef OLIC_COMET_LENGTH
+#define  OLIC_COMET_LENGTH		10.0f		/// length of each comet; shorter than the period leaves a black gap between comets (= period: continuous sawtooth)
+#endif
+#ifndef OLIC_DENSITY
+#define  OLIC_DENSITY			0.007f		/// OLIC has its own sparse noise: fraction of pixels that carry a dot (each dot leaves several comets, see OLIC_RAMP_PERIOD)
+#endif
+#ifndef OLIC_DOT_SIGMA
+#define  OLIC_DOT_SIGMA			0.7f		/// Gaussian radius of the OLIC dots in pixels: soft round dots make clean, wide comets (0 = single pixels)
+#endif
+#ifndef OLIC_WINDOW_FADE
+#define  OLIC_WINDOW_FADE		6.0f		/// window is flat except for a cosine fade-in/out of this length at each end, so comets glide in and out (0 = half-Hanning over the whole kernel)
+#endif
+#ifndef OLIC_WHITE_PERCENT
+#define  OLIC_WHITE_PERCENT		98.0f		/// like SPARSE_WHITE_PERCENT, for OLIC only
+#endif
+#ifndef OLIC_COLOR_GAIN
+#define  OLIC_COLOR_GAIN		1.6f		/// like SPARSE_COLOR_GAIN, for OLIC only
 #endif
 #define  PI_F					3.14159265358979f
 
@@ -107,7 +131,8 @@ typedef struct
 	float*			pVectr;				/// normalized vector field (image space)
 	unsigned char*	pColor;				/// per-pixel base color (from the vector magnitude)
 	unsigned char*	pNoiseWhite;		/// dense white noise
-	unsigned char*	pNoiseSparse;		/// sparse noise (shared by sparse-noise LIC and OLIC)
+	unsigned char*	pNoiseSparse;		/// sparse noise for sparse-noise LIC
+	unsigned char*	pNoiseOlic;			/// sparse noise for OLIC (its own density and dot size)
 	const char*		outPrefix;
 	float*			p_LUT0;				/// work buffers
 	float*			p_LUT1;
@@ -123,7 +148,7 @@ void     ResampleLattice(const VecLattice*  pLat,  int  n_xres,  int  n_yres,  f
 void	 NormalizVectrs(int  n_xres,  int     n_yres,  float*   pVectr);
 void     GenBoxFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1);
 void     GenRampFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  period,  float  phaseFrac);
-void     MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density);
+void     MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density,  float  sigma);
 float    HighPercentile(int  n,  float*  pData,  float  percent);
 void	 QuantizeSparse(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float  gain);
 void     GenRippleFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  wavelen,  float  phase,  float  depth);
@@ -193,6 +218,7 @@ int	main(int argc, char** argv)
 	ctx.pColor       = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix * 3 );
 	ctx.pNoiseWhite  = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
 	ctx.pNoiseSparse = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
+	ctx.pNoiseOlic   = (unsigned char* ) malloc( sizeof(unsigned char) * n_pix     );
 	ctx.p_LUT0       = (float*		   ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
 	ctx.p_LUT1       = (float*		   ) malloc( sizeof(float        ) * DISCRETE_FILTER_SIZE);
 	ctx.pFloat       = (float*		   ) malloc( sizeof(float        ) * n_pix     );
@@ -204,16 +230,17 @@ int	main(int argc, char** argv)
 	ComputeMagnitudes(n_pix, pVectr, pMag);
 	MakeMagnitudeColors(n_pix, pMag, ctx.pColor);
 
-	/// the vector field and both noise textures are fixed for all three animations
+	/// the vector field and the noise textures are fixed for all three animations
 	NormalizVectrs(n_xres, n_yres, pVectr);
 	MakeWhiteNoise (n_xres, n_yres, ctx.pNoiseWhite);
-	MakeSparseNoise(n_xres, n_yres, ctx.pNoiseSparse, SPARSE_DENSITY);
+	MakeSparseNoise(n_xres, n_yres, ctx.pNoiseSparse, SPARSE_DENSITY, SPARSE_DOT_SIGMA);
+	MakeSparseNoise(n_xres, n_yres, ctx.pNoiseOlic,   OLIC_DENSITY,   OLIC_DOT_SIGMA);
 
 	RenderAnimation(&ctx, MODE_LIC,        "lic");
 	RenderAnimation(&ctx, MODE_SPARSE_LIC, "sparse");
 	RenderAnimation(&ctx, MODE_OLIC,       "olic");
 
-	free(pVectr);  free(pMag);  free(ctx.pColor);  free(ctx.pNoiseWhite);  free(ctx.pNoiseSparse);
+	free(pVectr);  free(pMag);  free(ctx.pColor);  free(ctx.pNoiseWhite);  free(ctx.pNoiseSparse);  free(ctx.pNoiseOlic);
 	free(ctx.p_LUT0);  free(ctx.p_LUT1);  free(ctx.pFloat);  free(ctx.pTex);  free(ctx.pImage);  free(ctx.pRGB);
 	return 0;
 }
@@ -222,14 +249,15 @@ int	main(int argc, char** argv)
 ///		render one animated image sequence (NUM_FRAMES frames) in the given mode     ///
 ///		MODE_LIC        dense white noise, windowed cosine-ripple kernel, optional static first pass     ///
 ///		MODE_SPARSE_LIC sparse noise, the same kind of rippled symmetric kernel                          ///
-///		MODE_OLIC       the same sparse noise, one-sided ramp kernel (oriented "comets")                 ///
+///		MODE_OLIC       its own soft-dot sparse noise, one-sided comet kernel (oriented "comets")        ///
 void	RenderAnimation(LicContext*  c,  LicMode  mode,  const char*  tag)
 {
 	int				n_xres = c->n_xres,  n_yres = c->n_yres,  n_pix = n_xres * n_yres;
 	float			krnlen = (mode == MODE_LIC) ? LOWPASS_FILTR_LENGTH : ( (mode == MODE_SPARSE_LIC) ? SPARSE_KERNEL_LENGTH : OLIC_KERNEL_LENGTH );
-	float			colorGain = (mode == MODE_LIC) ? COLOR_GAIN : SPARSE_COLOR_GAIN;
+	float			colorGain = (mode == MODE_LIC) ? COLOR_GAIN : ( (mode == MODE_OLIC) ? OLIC_COLOR_GAIN : SPARSE_COLOR_GAIN );
+	float			whitePct  = (mode == MODE_OLIC) ? OLIC_WHITE_PERCENT : SPARSE_WHITE_PERCENT;
 	float			mean = 127.5f,  gain = 1.0f;
-	unsigned char*	pTex = c->pNoiseSparse;
+	unsigned char*	pTex = (mode == MODE_OLIC) ? c->pNoiseOlic : c->pNoiseSparse;
 	char			f_name[300];
 
 	if(mode == MODE_LIC)
@@ -282,9 +310,9 @@ void	RenderAnimation(LicContext*  c,  LicMode  mode,  const char*  tag)
 			}
 			else
 			{
-				float  hi = HighPercentile(n_pix, c->pFloat, SPARSE_WHITE_PERCENT);
+				float  hi = HighPercentile(n_pix, c->pFloat, whitePct);
 				gain = (hi > 0.0f) ? 255.0f / hi : 1.0f;
-				printf("[%s] %.1f percentile = %.2f  ->  gain %.2f\n", tag, SPARSE_WHITE_PERCENT, hi, gain);
+				printf("[%s] %.1f percentile = %.2f  ->  gain %.2f\n", tag, whitePct, hi, gain);
 			}
 		}
 		if(mode == MODE_LIC)  QuantizeImage (n_pix, c->pFloat, c->pImage, mean, gain);
@@ -617,11 +645,24 @@ void	WriteImage2PPM(int  n_xres,  int  n_yres,  unsigned char*  pRGB,  char*  f_
 }
 
 
-///		sparse noise: a fraction `density` of the pixels are bright dots (255), all others are black     ///
-void	MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density)
+///		sparse noise: a fraction `density` of the pixels are dot centers; each dot is a single bright pixel, or (sigma > 0) a     ///
+///		soft round blob. Everything else is black. The random-number sequence does not depend on the dot size.                               ///
+void	MakeSparseNoise(int  n_xres,  int  n_yres,  unsigned char*  pNoise,  float  density,  float  sigma)
 {
-	for(int  k = 0;  k < n_xres * n_yres;  k ++)
-		pNoise[k] = ( rand() < density * ((double)RAND_MAX + 1.0) ) ? 255 : 0;
+	int  R = (sigma > 0.0f) ? (int) ceilf(2.5f * sigma) : 0;
+
+	memset(pNoise, 0, (size_t) n_xres * n_yres);
+	for(int  j = 0;  j < n_yres;  j ++)
+		for(int  i = 0;  i < n_xres;  i ++)
+			if( rand() < density * ((double)RAND_MAX + 1.0) )
+				for(int  dj = -R;  dj <= R;  dj ++)
+					for(int  di = -R;  di <= R;  di ++)
+					{
+						int  x = i + di,  y = j + dj;
+						if(x < 0 || x >= n_xres || y < 0 || y >= n_yres)  continue;
+						float  v = (R == 0) ? 255.0f : 255.0f * expf( -(float)(di * di + dj * dj) / (2.0f * sigma * sigma) );
+						if(v > pNoise[y * n_xres + x])  pNoise[y * n_xres + x] = (unsigned char)(v + 0.5f);
+					}
 }
 
 
@@ -656,8 +697,16 @@ void	QuantizeSparse(int  n_pix,  float*  pFloat,  unsigned char*  pImage,  float
 static float	RampKernel(float  s,  float  krnlen,  float  period,  float  shift)
 {
 	float  window = 0.5f * (1.0f + cosf(PI_F * s / krnlen));
-	float  u      = fmodf(s + shift, period) / period;			/// position inside the current ramp period, 0..1
-	return window * (1.0f - u);
+	if(OLIC_WINDOW_FADE > 0.0f)
+	{	/// flat-topped window: comets are full strength over most of the kernel and fade in / out only at the ends
+		float  fin  = (s < OLIC_WINDOW_FADE)           ? 0.5f * (1.0f - cosf(PI_F * s / OLIC_WINDOW_FADE))             : 1.0f;
+		float  fout = (krnlen - s < OLIC_WINDOW_FADE)  ? 0.5f * (1.0f - cosf(PI_F * (krnlen - s) / OLIC_WINDOW_FADE))  : 1.0f;
+		window = fin * fout;
+	}
+	float  u      = fmodf(s + shift, period);					/// distance into the current ramp period, 0 .. period
+	if(u >= OLIC_COMET_LENGTH)  return 0.0f;					/// the gap between two comets
+	u /= OLIC_COMET_LENGTH;										/// 0 (bright head) .. 1 (end of the tail)
+	return window * ( (OLIC_RAMP_POWER == 1.0f) ? (1.0f - u) : powf(1.0f - u, OLIC_RAMP_POWER) );
 }
 
 void    GenRampFiltrLUT(int  LUTsiz,  float*  p_LUT0,  float*  p_LUT1,  float  krnlen,  float  period,  float  phaseFrac)
@@ -757,7 +806,14 @@ void	FlowImagingLIC(int     n_xres,  int     n_yres,  float*  pVectr,  unsigned 
 					samp_x = (clp0_x + clp1_x) * 0.5f;
 					samp_y = (clp0_y + clp1_y) * 0.5f;
 
-					texVal = pNoise[ (int)(samp_y) * n_xres + (int)(samp_x) ];
+					///a nearly axis-parallel vector is not clipped along its small component, so the sample can drift a hair outside the
+					///image (e.g. y = 400.0001); clamp the pixel indices so the read never leaves the noise buffer
+					{
+						int  smp_i = (int)(samp_x),  smp_j = (int)(samp_y);
+						smp_i = (smp_i < 0) ? 0 : ( (smp_i >= n_xres) ? n_xres - 1 : smp_i );
+						smp_j = (smp_j < 0) ? 0 : ( (smp_j >= n_yres) ? n_yres - 1 : smp_j );
+						texVal = pNoise[ smp_j * n_xres + smp_i ];
+					}
 
 					W_ACUM = wgtLUT[ (int)(curLen * len2ID) ];
 					smpWgt = W_ACUM - w_acum[advDir];
