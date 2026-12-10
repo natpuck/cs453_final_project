@@ -280,9 +280,9 @@ void IBFV::drawIBFV()
 	glBegin(GL_QUAD_STRIP);
 
 	glTexCoord2f(0.0, 0.0);  glVertex2f(0.0, 0.0);
-	glTexCoord2f(0.0, 1.0); glVertex2f(0.0, 1.0);
-	glTexCoord2f(1.0, 0.0);  glVertex2f(1.0, 0.0);
-	glTexCoord2f(1.0, 1.0); glVertex2f(1.0, 1.0);
+	glTexCoord2f(0.0, tmax); glVertex2f(0.0, 1.0);
+	glTexCoord2f(tmax, 0.0);  glVertex2f(1.0, 0.0);
+	glTexCoord2f(tmax, tmax); glVertex2f(1.0, 1.0);
 	glEnd();
 	glDisable(GL_BLEND);
 
