@@ -7,7 +7,8 @@ Final Project for CS 453 - Scientific Visualization (Team 9)
 3. If working within VSCode on Windows:
     1. In the directory tab on the left, click the **LICanim.c** file. 
     2. Go to **Run and Debug** and choose **C/C++: cl.exe build and debug active file**. This should create a launch.json and task.json file.
-    3. Set up launch.json with the argument having the vector file of your choice (must be a PLY file type!)
+    3. Set up launch.json with an argument line having the path to the vector file of your choice (must be a PLY file type!)
+        - PLY vector files are included under **base_LIC\data**
     4. Press **F5** or click the **Run** tab and select **Start Debugging**
 
 ### Values you can play around with
