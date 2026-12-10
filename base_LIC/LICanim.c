@@ -24,7 +24,7 @@
 
 
 
-#define  SQUARE_FLOW_FIELD_SZ	800			/// image width in pixels (height follows the lattice aspect ratio)
+#define  SQUARE_FLOW_FIELD_SZ	400			/// image width in pixels (height follows the lattice aspect ratio)
 #define	 DISCRETE_FILTER_SIZE	2048
 #ifndef LOWPASS_FILTR_LENGTH
 #define  LOWPASS_FILTR_LENGTH	40.00000f		/// half-length of the kernel window, in pixels
@@ -55,7 +55,10 @@
 #define  COLOR_BY_MAGNITUDE		1			/// 1 = tint the LIC image by vector magnitude (blue = slow ... red = fast), 0 = plain gray
 #endif
 #ifndef COLOR_GAIN
-#define  COLOR_GAIN				1.6f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
+#define  COLOR_GAIN				1.1f		/// brightness of the color: LIC gray level (0..1) * gain, clipped to 1 (higher = lighter, thinner dark lines)
+#endif
+#ifndef COLOR_RAMP_START
+#define  COLOR_RAMP_START		0.20f		/// where on the blue-to-red ramp the lowest magnitude starts: 0 = the very dark blue of the full jet ramp, 0.125 = pure blue, larger = lighter, bluer-cyan
 #endif
 #ifndef COLOR_CLIP_PERCENT
 #define  COLOR_CLIP_PERCENT		1.0f		/// the color range ignores this percentage of the lowest and of the highest magnitudes (0 = exact min..max)
@@ -84,7 +87,7 @@
 #define  SPARSE_WHITE_PERCENT	95.0f		/// the raw value at this percentile (frame 0) is mapped to full brightness
 #endif
 #ifndef SPARSE_COLOR_GAIN
-#define  SPARSE_COLOR_GAIN		2.0f		/// like COLOR_GAIN, for the two sparse-noise images
+#define  SPARSE_COLOR_GAIN		1.1f		/// like COLOR_GAIN, for the two sparse-noise images
 #endif
 #ifndef SPARSE_DOT_SIGMA
 #define  SPARSE_DOT_SIGMA		0.0f		/// 0 = one-pixel dots; > 0 = soft round dots with this Gaussian radius in pixels (wider, cleaner comets)
@@ -108,7 +111,7 @@
 #define  OLIC_WHITE_PERCENT		98.0f		/// like SPARSE_WHITE_PERCENT, for OLIC only
 #endif
 #ifndef OLIC_COLOR_GAIN
-#define  OLIC_COLOR_GAIN		1.6f		/// like SPARSE_COLOR_GAIN, for OLIC only
+#define  OLIC_COLOR_GAIN		1.1f		/// like SPARSE_COLOR_GAIN, for OLIC only
 #endif
 #define  PI_F					3.14159265358979f
 
@@ -572,7 +575,8 @@ void	ComputeMagnitudes(int  n_pix,  float*  pVectr,  float*  pMag)
 }
 
 
-///		"jet"-style color ramp: t = 0 -> dark blue, then cyan, green, yellow, and t = 1 -> dark red     ///
+///		"jet"-style color ramp: blue, then cyan, green, yellow, and at t = 1 dark red. The ramp is entered at COLOR_RAMP_START,     ///
+///		so the lowest magnitudes get a bright blue instead of the very dark blue the full jet ramp starts with.                    ///
 static float	RampChannel(float  t,  float  centre)
 {
 	float  v = 1.5f - fabsf(4.0f * t - centre);
@@ -604,6 +608,7 @@ void	MakeMagnitudeColors(int  n_pix,  float*  pMag,  unsigned char*  pColor)
 	{
 		float  t = (pMag[k] - mn) / range;
 		t = (t < 0.0f) ? 0.0f : ( (t > 1.0f) ? 1.0f : t );		/// magnitudes outside the clipped range take the end colors
+		t = COLOR_RAMP_START + (1.0f - COLOR_RAMP_START) * t;		/// skip the darkest part of the ramp
 		pColor[3*k    ] = (unsigned char)( 255.0f * RampChannel(t, 3.0f) + 0.5f );		/// red
 		pColor[3*k + 1] = (unsigned char)( 255.0f * RampChannel(t, 2.0f) + 0.5f );		/// green
 		pColor[3*k + 2] = (unsigned char)( 255.0f * RampChannel(t, 1.0f) + 0.5f );		/// blue
